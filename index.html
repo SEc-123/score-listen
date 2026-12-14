@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="jade">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#151a1e" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src blob:; connect-src 'self' https://api.github.com; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"
+    />
+    <title>曲序 · 随身灵感库</title>
+    <link rel="icon" href="icon.svg" />
+    <link rel="apple-touch-icon" href="icon-192.png" />
+    <link rel="manifest" href="app.webmanifest" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="listen.css" />
+    <script type="module" src="listen.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="icon.svg" alt="" width="32" height="32" />曲序</div>
+      <button id="sync" hidden><i data-icon="sync"></i><span>同步</span></button>
+      <button id="settings" class="icon" aria-label="设置"><i data-icon="settings"></i></button>
+    </header>
+    <main>
+      <section id="locked">
+        <div class="hero" aria-hidden="true">
+          <div class="vinyl"></div>
+          <div class="jacket"></div>
+        </div>
+        <h1>随身灵感库</h1>
+        <p id="lockMessage">正在检查此设备…</p>
+        <button class="primary" id="unlock" hidden><i data-icon="key"></i>连接私人曲库</button>
+        <button id="reconnect" hidden>重试连接</button>
+        <noscript>请在浏览器中启用 JavaScript。</noscript>
+      </section>
+      <section id="collection" hidden>
+        <div class="heading">
+          <h1 id="heading">灵感库</h1>
+          <span id="count"></span>
+          <button id="shuffle"><i data-icon="shuffle"></i>随机听</button>
+        </div>
+        <div class="search">
+          <i data-icon="search"></i
+          ><input
+            id="query"
+            type="search"
+            placeholder="搜索曲名、风格、情绪或笔记"
+            aria-label="搜索"
+            autocomplete="off"
+          />
+        </div>
+        <div id="genres" class="chips" aria-label="风格筛选"></div>
+        <div id="entries"></div>
+        <p id="empty" hidden></p>
+      </section>
+    </main>
+    <footer id="dock" hidden>
+      <section id="mini" hidden>
+        <button class="track" id="openPlayer" aria-label="展开播放器">
+          <span class="record" aria-hidden="true"></span
+          ><span class="info"><strong></strong><small></small></span>
+        </button>
+        <button id="miniPlay" class="icon solid" aria-label="播放"></button>
+        <button id="miniNext" class="icon" aria-label="下一首"><i data-icon="next"></i></button>
+        <progress max="1" value="0" aria-label="播放进度"></progress>
+      </section>
+      <nav aria-label="随身灵感库">
+        <button data-tab="songs"><i data-icon="library"></i>灵感库</button>
+        <button data-tab="stars"><i data-icon="heart"></i>我的收藏</button>
+        <button data-tab="marks"><i data-icon="note"></i>灵感笔记</button>
+      </nav>
+    </footer>
+    <dialog id="connect" aria-labelledby="connectTitle">
+      <div class="heading">
+        <h2 id="connectTitle">连接私人曲库</h2>
+        <button data-close class="icon" aria-label="关闭"><i data-icon="close"></i></button>
+      </div>
+      <ol>
+        <li>
+          <a
+            id="github"
+            target="_blank"
+            rel="noreferrer noopener"
+            href="https://github.com/settings/personal-access-tokens/new?name=QuXu%20Listen&amp;target_name=SEc-123&amp;expires_in=90&amp;contents=write"
+            >在 GitHub 创建细粒度令牌 <i data-icon="out"></i
+          ></a>
+        </li>
+        <li>在 Only select repositories 中只选 <b>score-listen-data</b>。</li>
+        <li>确认 Contents 为 Read and write，生成后粘贴到下方。</li>
+      </ol>
+      <form id="auth">
+        <label
+          >此设备的访问令牌<input
+            type="password"
+            id="token"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+            placeholder="GitHub 细粒度令牌"
+        /></label>
+        <p role="alert" class="error" id="authError"></p>
+        <button class="primary" id="submit">连接并记住此设备</button>
+        <small>仅在自己的设备上连接。令牌仅用于访问 GitHub，过期后需重新授权。</small>
+      </form>
+    </dialog>
+    <dialog id="prefs" aria-label="设置">
+      <div class="heading">
+        <h2>设置</h2>
+        <button data-close class="icon" aria-label="关闭"><i data-icon="close"></i></button>
+      </div>
+      <div class="row" id="themes" aria-label="外观">
+        <button data-skin="jade">松石</button><button data-skin="amber">琥珀</button
+        ><button data-skin="indigo">靛蓝</button>
+      </div>
+      <div id="account" hidden>
+        <p id="details"></p>
+        <button class="secondary" id="refresh"><i data-icon="sync"></i>立即同步</button>
+        <button id="logout">退出并清除此设备的数据</button>
+      </div>
+    </dialog>
+    <dialog id="player" aria-label="正在播放">
+      <div class="row playtop">
+        <button data-close class="icon" aria-label="收起播放器"><i data-icon="down"></i></button
+        ><span>正在播放</span
+        ><button id="queue" class="icon" aria-label="播放队列"><i data-icon="list"></i></button>
+      </div>
+      <div class="sleeve" aria-hidden="true">
+        <div class="vinyl"></div>
+        <div class="jacket"></div>
+      </div>
+      <div class="row">
+        <div class="info">
+          <h2 id="song"></h2>
+          <small id="tags"></small>
+        </div>
+        <button class="icon" id="star" aria-label="收藏"></button>
+      </div>
+      <p id="playError" role="alert" class="error"></p>
+      <canvas id="wave" aria-label="播放波形"></canvas>
+      <div class="times"><time id="time"></time><span id="range"></span><time id="duration"></time></div>
+      <div class="row controls">
+        <button id="mode" class="icon" aria-label="播放顺序"></button>
+        <button id="prev" class="icon" aria-label="上一首"><i data-icon="previous"></i></button>
+        <button id="play" class="icon solid"></button>
+        <button id="next" class="icon" aria-label="下一首"><i data-icon="next"></i></button>
+        <button id="speed" aria-label="播放速度"></button>
+      </div>
+      <div class="row tools">
+        <button id="pointA">设 A 点</button>
+        <button id="pointB">设 B 点</button>
+        <button id="loop" disabled>循环</button>
+        <button id="note"><i data-icon="note"></i>记灵感</button>
+      </div>
+      <div id="trackMarks"></div>
+    </dialog>
+    <dialog id="lineup" aria-label="播放队列">
+      <div class="heading">
+        <h2>播放队列</h2>
+        <button data-close class="icon" aria-label="关闭"><i data-icon="close"></i></button>
+      </div>
+      <div id="queued"></div>
+    </dialog>
+    <dialog id="editor" aria-labelledby="memoTitle">
+      <div class="heading">
+        <h2 id="memoTitle">记录灵感</h2>
+        <button data-close class="icon" aria-label="关闭"><i data-icon="close"></i></button>
+      </div>
+      <form id="memo">
+        <p id="at"></p>
+        <textarea
+          id="words"
+          maxlength="6000"
+          placeholder="写下这一刻的想法…"
+          aria-label="笔记内容"
+          rows="5"
+          required
+        ></textarea>
+        <div class="row">
+          <button id="discard" type="button" hidden>删除</button
+          ><button class="primary" id="save">保存笔记</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>
