@@ -34,7 +34,7 @@ function choice(label, checked, mixed = false) {
   return { box, line };
 }
 
-export function createCollections({ read, write, clips, play, panels }) {
+export function createCollections({ read, write, clips, play, panels, decorateTitle }) {
   // A membership picker can apply several changes in one operation. Untouched
   // partially checked rows keep their original membership.
   return async function open(selection = []) {
@@ -297,6 +297,7 @@ export function createCollections({ read, write, clips, play, panels }) {
           '从第 ' + (i + 1) + ' 首播放《' + caption + '》'
         );
         link.disabled = !playable.has(id);
+        if (song) decorateTitle?.(link, id);
         if (song && link.disabled) link.textContent += ' · 暂不可用';
         const edit = (delta) => {
           const order = c.clipIds.slice();
@@ -348,6 +349,8 @@ export function createCollections({ read, write, clips, play, panels }) {
         list.replaceChildren();
         for (const song of entries.filter((item) => item.title.toLowerCase().includes(q))) {
           const { box, line } = choice(song.title, selected.has(song.id));
+          decorateTitle?.(line.lastElementChild, song.id);
+          box.setAttribute('aria-label', song.title);
           box.onchange = () => {
             if (box.checked) selected.add(song.id);
             else selected.delete(song.id);

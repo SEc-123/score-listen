@@ -250,11 +250,46 @@ body:has(#locked:not([hidden])) .brand {
   color: var(--muted);
   font-size: 14px;
 }
+.list-filters,
+#listening {
+  display: flex;
+  align-items: center;
+}
+.list-filters {
+  margin-top: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: var(--dim);
+  font-size: 14px;
+}
+#added {
+  gap: 5px;
+  padding-inline: 0 6px;
+}
+#added svg {
+  width: 17px;
+}
+#listening {
+  border-radius: 8px;
+  background: var(--panel);
+}
+#listening button {
+  min-width: 44px;
+  padding: 6px clamp(7px, 2.6vw, 13px);
+}
+#listening button[aria-pressed=true] {
+  background: var(--raised);
+  color: var(--text);
+}
+#listening button[data-listening]:not([data-listening=""])[aria-pressed=true] {
+  color: var(--accent);
+  background: var(--tint);
+}
 .chips {
   display: flex;
   gap: 20px;
   overflow-x: auto;
-  margin: 7px calc(-1 * var(--gap)) 0;
+  margin: 2px calc(-1 * var(--gap)) 0;
   padding-inline: var(--gap);
   border-bottom: 1px solid var(--line);
   scrollbar-width: none;
@@ -305,8 +340,25 @@ body:has(#locked:not([hidden])) .brand {
   white-space: nowrap;
 }
 .info strong {
-  font-weight: 530;
   font-size: 16px;
+}
+.entry .info strong,
+#openPlayer strong,
+#song,
+.note-source {
+  font-weight: 400;
+}
+.entry.listened .info strong,
+#openPlayer strong.listened,
+#song.listened,
+.note-source.listened {
+  font-weight: 700;
+}
+.new-track {
+  color: var(--accent);
+  margin-inline-end: 6px;
+  font-size: 12px;
+  font-weight: 500;
 }
 .entry.current .info strong {
   color: var(--accent);
@@ -340,8 +392,20 @@ body:has(#locked:not([hidden])) .brand {
 .entry .info small {
   color: var(--muted);
 }
-.entry time {
-  margin-inline: 9px 2px;
+.listen-state {
+  flex: none;
+  flex-direction: column;
+  gap: 3px;
+  margin-inline-start: 5px;
+  width: 46px;
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.listen-state span {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--edge);
 }
 .entry time,
 .times {

@@ -507,6 +507,10 @@ export class ListenStore {
   get catalog() {
     return this.#ensureLease() ? this.#catalog : null;
   }
+  get listeningScope() {
+    // A random device session ID, independent of the credential and catalog revisions.
+    return this.#ensureLease() ? this.#session.id : null;
+  }
   get state() {
     return this.#ensureLease() ? this.#view : empty();
   }

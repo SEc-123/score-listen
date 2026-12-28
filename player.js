@@ -1,6 +1,7 @@
 // Only the selected recording is requested. A queue and a restored session
 // contain catalog entries, never object URLs or access credentials.
 const HISTORY = 'quxu.mobile.transport.v1';
+const LISTENED = 'quxu.mobile.listened.v1.';
 const MODES = ['order', 'random', 'one'];
 const limit = (v, max) => Math.max(0, Math.min(Number(v) || 0, max));
 const speedOf = (v) => Math.max(0.5, Math.min(2, Number(v) || 1));
@@ -30,13 +31,16 @@ function silentWav() {
 }
 
 export class MobilePlayer {
-  constructor({ load, onChange = () => {}, onTime = () => {}, canvas }) {
+  constructor({ load, onChange = () => {}, onTime = () => {}, onHistory = () => {}, canvas }) {
     this.load = load;
     this.onChange = onChange;
     this.onTime = onTime;
+    this.onHistory = onHistory;
     this.clip = null;
     this.queue = [];
     this.recent = [];
+    this.listened = new Set();
+    this.scope = null;
     this.positions = new Map();
     this.speed = 1;
     this.mode = 'order';
@@ -65,7 +69,9 @@ export class MobilePlayer {
       this.loading = false;
       this.error = '';
       this.recent = [this.clip.id, ...this.recent.filter((id) => id !== this.clip.id)].slice(0, 300);
+      const started = !this.heard;
       this.heard = true;
+      if (started) this.markListened(this.clip.id, true);
       this.remember();
       this.changed();
       this.scheduleLoop();
@@ -94,13 +100,42 @@ export class MobilePlayer {
       if (audio.error) this.failed('音频无法解码，请重新加载这首曲子。');
     });
     window.addEventListener('pagehide', () => this.remember());
+    window.addEventListener('storage', (e) => {
+      if (this.scope && e.key === LISTENED + this.scope && e.newValue) {
+        this.listened = this.savedListened() ?? this.listened;
+        this.onHistory();
+      }
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.remember();
       else if (this.playing) this.update();
     });
   }
 
-  restore(clips) {
+  // The transport's 300-item recent list is independent of long-term listening
+  // status. A manual correction should never reorder a queue or lose a position.
+  savedListened() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LISTENED + this.scope));
+      if (Array.isArray(saved)) return new Set(saved.filter(id => typeof id === 'string'));
+    } catch {}
+    return null;
+  }
+
+  markListened(id, value) {
+    if (!this.scope) return;
+    const next = this.savedListened() ?? this.listened;
+    if (value) next.add(id);
+    else next.delete(id);
+    this.listened = next;
+    try { localStorage.setItem(LISTENED + this.scope, JSON.stringify([...next])); } catch {}
+    this.onHistory(id);
+  }
+
+  restore(clips, scope = 'local') {
+    if (this.scope && this.scope !== scope) this.clearHistory();
+    const first = this.scope !== scope;
+    this.scope = scope;
     const catalog = new Map(clips.map((clip) => [clip.id, clip]));
     const latest = catalog.get(this.clip?.id);
     if (latest && latest.audio?.sha256 === this.clip.audio?.sha256) {
@@ -114,8 +149,10 @@ export class MobilePlayer {
     if (this.clip) this.stop();
     let data;
     try { data = JSON.parse(localStorage.getItem(HISTORY)); } catch {}
-    if (!data) return;
+    if (data?.scope && data.scope !== scope) data = null;
     const ids = (rows) => Array.isArray(rows) ? [...new Set(rows.filter((id) => catalog.has(id)))] : [];
+    if (first) this.listened = this.savedListened() ?? new Set(ids(data?.recent));
+    if (!data) return;
     this.recent = ids(data.recent);
     this.positions = new Map(this.recent.map((id) => [id, limit(data.positions?.[id], durationOf(catalog.get(id)))]));
     this.clip = catalog.get(this.recent[0]) || null;
@@ -137,6 +174,7 @@ export class MobilePlayer {
     this.lastSaved = performance.now();
     try {
       localStorage.setItem(HISTORY, JSON.stringify({
+        scope: this.scope,
         recent: this.recent, positions: Object.fromEntries(this.recent.map((id) => [id, this.positions.get(id)])),
         queue: this.queue.map((c) => c.id), mode: this.mode, speed: this.speed
       }));
@@ -144,6 +182,9 @@ export class MobilePlayer {
   }
 
   clearHistory() {
+    try { localStorage.removeItem(LISTENED + this.scope); } catch {}
+    this.scope = null;
+    this.listened.clear();
     this.recent = [];
     this.positions.clear();
     this.speed = 1;

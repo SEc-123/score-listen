@@ -104,6 +104,18 @@ dialog.qc[open],
   text-align: left;
   overflow-wrap: anywhere;
 }
+.qc [data-listening-id] { font-weight: 400; }
+.qc [data-listening-id].listened { font-weight: 700; }
+.qc button.qc-link[data-listening-id] { display: block; }
+.qc [data-listening-id].recent-addition::after {
+  content: "最近添加";
+  display: inline-block;
+  margin-inline-start: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--accent);
+  white-space: nowrap;
+}
 .qc-count {
   font-size: 13px;
   color: var(--dim);

@@ -5,6 +5,7 @@ import { createPanels } from './motion.js';
 
 const $ = (id) => document.getElementById(id);
 const paths = {
+  calendar: 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM8 3v4m8-4v4M3 10h18M12 13v5m-2.5-2.5h5',
   albums: 'M4 8h16v13H4zM6 5h12M9 2h6m-2 14V11l3 1m-3 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
   collect: 'M3 5h18M3 11h10M3 17h7m7-4v8m-4-4h8',
   settings: 'M4 6h6m4 0h6M4 12h2m4 0h10M4 18h10m4 0h2M10 4v4m-4 2v4m8 2v4',
@@ -98,6 +99,8 @@ const syncText = {
 };
 let tab = 'songs',
   facet = '',
+  listening = '',
+  added = false,
   limit = 30,
   revision = null,
   catalog = [],
@@ -108,12 +111,17 @@ const store = new ListenStore(update);
 const player = new MobilePlayer({
   load: (c) => store.audio(c),
   onChange: playback,
+  onHistory: historyChange,
   onTime: progress,
   canvas: $('wave')
 });
 const openCollections = createCollections({
   panels,
   clips: () => catalog,
+  decorateTitle: (node, id) => {
+    node.dataset.listeningId = id;
+    listeningState(node, id);
+  },
   read: () => store.state.collections || {},
   write: async (changes) => {
     await store.changeCollections(changes);
@@ -161,6 +169,48 @@ function stars(button, c) {
   }));
 }
 const title = (c) => c.title.replace(/^曲序\s*·\s*/, '');
+const week = 7 * 24 * 60 * 60 * 1000;
+const recentAdditions = new Map();
+let additionsTimer;
+function refreshAdditions() {
+  clearTimeout(additionsTimer);
+  recentAdditions.clear();
+  const now = Date.now();
+  let next = Infinity;
+  for (const c of catalog) {
+    const t = typeof c.created === 'string' ? Date.parse(c.created) : NaN;
+    if (!Number.isFinite(t) || now - t >= week) continue;
+    if (t <= now) recentAdditions.set(c.id, t);
+    next = Math.min(next, t > now ? t : t + week);
+  }
+  // A playlist can stay open as a home-screen app for days.
+  if (next < Infinity) additionsTimer = setTimeout(() => {
+    refreshAdditions();
+    renderList();
+  }, Math.min(next - now, week));
+}
+function listeningState(el, id) {
+  const heard = player.listened.has(id);
+  el.classList.toggle('listened', heard);
+  if (el.closest('.qc') || el.matches('.qc-link, .qc-choice span'))
+    el.classList.toggle('recent-addition', recentAdditions.has(id));
+  const control = el.querySelector('.listen-state');
+  if (!control) return;
+  const name = control.dataset.title;
+  control.querySelector('span').textContent = heard ? '听过' : '没听过';
+  control.title = '标为' + (heard ? '没听过' : '听过');
+  control.setAttribute('aria-label', '将《' + name + '》' + control.title);
+  control.setAttribute('aria-pressed', String(heard));
+  el.querySelector('.track').setAttribute('aria-description',
+    (recentAdditions.has(id) ? '最近添加，' : '') + (heard ? '听过' : '没听过'));
+}
+function historyChange(id) {
+  if (!revision) return;
+  if (listening || facet === 'recent') renderList();
+  for (const row of document.querySelectorAll('[data-listening-id]')) {
+    if (!id || id === row.dataset.listeningId) listeningState(row, row.dataset.listeningId);
+  }
+}
 // Long press invokes the same picker as the adjacent add button. Leave the
 // browser in charge of scrolling, and never toggle playback on release.
 let hold;
@@ -197,14 +247,17 @@ function holdForCollection(trigger, add) {
 }
 function row(c, index, fromQueue = false) {
   const el = make('div', 'entry');
-  el.dataset.clip = c.id;
+  el.dataset.listeningId = el.dataset.clip = c.id;
   const trigger = make('button', 'track'),
     number = make('span', 'track-index', String(index + 1).padStart(2, '0')),
     info = make('span', 'info');
   number.setAttribute('aria-hidden', 'true');
   number.dataset.index = number.textContent;
   trigger.setAttribute('aria-label', '试听《' + c.title + '》');
-  info.append(make('strong', '', title(c)), make('small', '', tags(c)));
+  const meta = make('small', '');
+  if (recentAdditions.has(c.id)) meta.append(make('span', 'new-track', '最近添加'));
+  meta.append(tags(c));
+  info.append(make('strong', '', title(c)), meta);
   trigger.append(number, info);
   trigger.onclick = () => {
     if (fromQueue) panels.dismiss($('lineup'));
@@ -218,7 +271,16 @@ function row(c, index, fromQueue = false) {
   add.setAttribute('aria-haspopup', 'dialog');
   add.onclick = () => openCollections([c.id]);
   holdForCollection(trigger, add);
-  el.append(trigger, make('time', '', clock(c.duration)), heart, add);
+  const status = make('button', 'listen-state');
+  status.dataset.title = c.title;
+  status.append(make('time', '', clock(c.duration)), make('span'));
+  status.onclick = () => {
+    const next = !player.listened.has(c.id);
+    player.markListened(c.id, next);
+    toast('已标为「' + (next ? '听过' : '没听过') + '」');
+  };
+  el.append(trigger, status, heart, add);
+  listeningState(el, c.id);
   return el;
 }
 function noteTime(note) {
@@ -235,7 +297,11 @@ function markRow(note) {
     note.title.startsWith('标记 ') || note.title === '时间标记'
       ? note.notes
       : [note.title, note.notes].filter(Boolean).join(' · ');
-  info.append(make('p', '', text || '时间标记'), make('small', '', title(c)));
+  const source = make('small', 'note-source', title(c));
+  source.dataset.listeningId = c.id;
+  listeningState(source, c.id);
+  if (recentAdditions.has(c.id)) source.prepend(make('span', 'new-track', '最近添加'));
+  info.append(make('p', '', text || '时间标记'), source);
   const edit = make('button', 'icon');
   action(edit, 'note', '编辑笔记');
   edit.onclick = () => editMark(note);
@@ -259,6 +325,8 @@ function markRow(note) {
   return el;
 }
 function filters() {
+  $('added').setAttribute('aria-pressed', String(added));
+  for (const b of $('listening').children) b.setAttribute('aria-pressed', String(listening === b.dataset.listening));
   const used = new Set(catalog.map((c) => c.genre));
   const scroll = $('genres').scrollLeft;
   const choices = [['', '全部'], ['recent', '最近听过'], ...[...genres].filter(([k]) => used.has(k))];
@@ -269,6 +337,7 @@ function filters() {
       b.setAttribute('aria-pressed', String(facet === k));
       b.onclick = () => {
         facet = k;
+        if (k === 'recent' && listening === 'unheard') listening = '';
         limit = 30;
         renderList();
         const current = $('genres').querySelector('[aria-pressed=true]');
@@ -280,6 +349,17 @@ function filters() {
   );
   $('genres').scrollLeft = scroll;
 }
+$('added').onclick = () => {
+  added = !added;
+  limit = 30;
+  renderList();
+};
+for (const b of $('listening').children) b.onclick = () => {
+  listening = b.dataset.listening;
+  if (listening === 'unheard' && facet === 'recent') facet = '';
+  limit = 30;
+  renderList();
+};
 function renderList() {
   if (!revision) return;
   $('heading').textContent = labels[tab];
@@ -296,7 +376,9 @@ function renderList() {
   }
   const accepts = (c, note = '') =>
     c &&
-    (!facet || (facet === 'recent' ? player.recent.includes(c.id) : c.genre === facet)) &&
+    (!added || recentAdditions.has(c.id)) &&
+    (!listening || (listening === 'heard') === player.listened.has(c.id)) &&
+    (!facet || (facet === 'recent' ? player.listened.has(c.id) && player.recent.includes(c.id) : c.genre === facet)) &&
     [c.title, tags(c), note].some((s) => s.normalize('NFKC').toLowerCase().includes(q));
   const isNotes = tab === 'marks';
   list = catalog.filter(
@@ -305,6 +387,7 @@ function renderList() {
       accepts(c, notes.get(c.id)?.join(' '))
   );
   if (facet === 'recent') list.sort((a, b) => player.recent.indexOf(a.id) - player.recent.indexOf(b.id));
+  else if (added) list.sort((a, b) => recentAdditions.get(b.id) - recentAdditions.get(a.id));
   const rows = isNotes
     ? all
         .filter((n) => accepts(byId.get(n.clipId), n.title + ' ' + n.notes))
@@ -325,16 +408,17 @@ function renderList() {
     };
     $('entries').append(more);
   }
+  const filtered = q || facet || added || listening;
   $('empty').textContent =
-    q || facet
-      ? '没有匹配的内容'
+    filtered
+      ? added && !recentAdditions.size ? '过去 7 天没有新添加的曲目' : '没有匹配的内容'
       : tab === 'stars'
         ? '还没有收藏'
         : isNotes
           ? '播放时点「记灵感」留下时间笔记。'
           : '曲库暂无作品';
   $('empty').hidden = !!rows.length;
-  $('clearFilters').hidden = !!rows.length || !(q || facet);
+  $('clearFilters').hidden = !!rows.length || !filtered;
   highlight();
 }
 function highlight() {
@@ -397,6 +481,10 @@ function playback() {
     savedScroll = $('player').scrollTop = 0;
   }
   $('mini').querySelector('strong').textContent = title(c);
+  for (const el of [$('mini').querySelector('strong'), $('song')]) {
+    el.dataset.listeningId = c.id;
+    listeningState(el, c.id);
+  }
   shownSecond = null;
   $('mini').querySelector('small').textContent = player.error || (player.loading ? '正在读取音频…' : '');
   $('song').textContent = title(c);
@@ -531,11 +619,13 @@ const browse = new Map();
 function go(id, reset = false) {
   const direction = Object.keys(labels).indexOf(id) - Object.keys(labels).indexOf(tab);
   if (!reset && id !== tab) browse.set(tab, {
-    q: $('query').value, facet, limit, y: window.scrollY, x: $('genres').scrollLeft
+    q: $('query').value, facet, added, listening, limit, y: window.scrollY, x: $('genres').scrollLeft
   });
   const previous = !reset && id !== tab ? browse.get(id) : null;
   tab = id;
   facet = previous?.facet ?? '';
+  added = previous?.added ?? false;
+  listening = previous?.listening ?? '';
   limit = previous?.limit ?? 30;
   $('query').value = previous?.q ?? '';
   for (const b of document.querySelectorAll('[data-tab]')) {
@@ -575,6 +665,7 @@ function update() {
       revision = markRevision = markClip = null;
       browse.clear();
       catalog = [];
+      refreshAdditions();
       list = [];
       genres.clear();
       player.clearHistory();
@@ -598,6 +689,10 @@ function update() {
       ])
         $(id).replaceChildren();
       $('query').value = $('words').value = '';
+      for (const el of [$('mini').querySelector('strong'), $('song')]) {
+        delete el.dataset.listeningId;
+        el.classList.remove('listened');
+      }
       for (const el of $('mini').querySelectorAll('strong,small')) el.textContent = '';
       $('star').removeAttribute('aria-label');
       $('star').title = '';
@@ -623,8 +718,9 @@ function update() {
     const first = !revision;
     revision = c;
     catalog = c.clips;
+    refreshAdditions();
     genres = new Map(c.genres.map((g) => [g.id, g.label]));
-    player.restore(catalog);
+    player.restore(catalog, store.listeningScope);
     if (first) go('songs', true);
     else renderList();
     if ($('lineup').open) $('queued').replaceChildren(...player.queue.map((x,i) => row(x, i, true)));

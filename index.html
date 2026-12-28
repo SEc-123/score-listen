@@ -57,6 +57,16 @@
             autocomplete="off"
           />
         </div>
+        <div class="list-filters">
+          <button type="button" id="added" aria-pressed="false" title="过去 7 天内添加的曲目">
+            <i data-icon="calendar"></i>最近添加
+          </button>
+          <div id="listening" role="group" aria-label="收听状态">
+            <button type="button" data-listening="" aria-pressed="true">不限</button>
+            <button type="button" data-listening="unheard" aria-pressed="false">没听过</button>
+            <button type="button" data-listening="heard" aria-pressed="false">听过</button>
+          </div>
+        </div>
         <div id="genres" class="chips" role="group" aria-label="风格筛选"></div>
         <div id="entries"></div>
         <p id="empty" role="status" hidden></p>

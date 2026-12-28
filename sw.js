@@ -15,7 +15,7 @@ const assets = [
   'icon-512.png',
   'app.webmanifest'
 ];
-const cacheName = 'quxu-listen-shell-v1.0.0';
+const cacheName = 'quxu-listen-shell-v1.0.0-listening';
 const files = new Set(assets.map((p) => new URL(p, self.registration.scope).href));
 self.addEventListener('install', (e) => e.waitUntil(caches.open(cacheName).then((c) => c.addAll(assets))));
 self.addEventListener('activate', (e) =>
