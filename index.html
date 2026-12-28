@@ -30,6 +30,9 @@
         曲序
       </div>
       <button id="sync" hidden><i data-icon="sync"></i><span>同步</span></button>
+      <button id="openEq" class="open-eq" aria-label="EQ 均衡器" aria-haspopup="dialog" aria-controls="equalizer">
+        <i data-icon="eq"></i>EQ
+      </button>
       <button id="settings" class="icon" aria-label="设置"><i data-icon="settings"></i></button>
     </header>
     <main>
@@ -78,6 +81,7 @@
         <button class="track" id="openPlayer" aria-label="展开播放器" aria-haspopup="dialog" aria-controls="player" aria-expanded="false">
           <span class="info"><strong></strong><small></small></span>
         </button>
+        <button id="miniEq" class="open-eq icon" aria-label="播放条 EQ 均衡器" aria-haspopup="dialog" aria-controls="equalizer">EQ</button>
         <button id="quickNote" class="icon" aria-label="记灵感" aria-haspopup="dialog"><i data-icon="note"></i></button>
         <button id="miniPlay" class="icon solid" aria-label="播放"></button>
         <button id="miniNext" class="icon" aria-label="下一首"><i data-icon="next"></i></button>
@@ -152,6 +156,9 @@
     <dialog id="player" aria-label="正在播放">
       <div class="row playtop">
         <button data-close class="icon" aria-label="收起播放器"><i data-icon="down"></i></button>
+        <button id="visualizer-toggle" class="icon" aria-label="彩色粒子频谱" aria-controls="spectrum" aria-pressed="true" title="彩色粒子频谱">
+          <i data-icon="spectrum"></i>
+        </button>
         <span id="playState"></span>
         <button id="queue" aria-label="播放队列" aria-haspopup="dialog"><span id="queueIndex"></span><i data-icon="list"></i></button>
       </div>
@@ -164,6 +171,7 @@
         <button class="icon" id="star" aria-label="收藏"></button>
       </div>
       <p id="playError" role="alert" class="error"></p>
+      <canvas id="spectrum" aria-hidden="true"></canvas>
       <div id="pins" aria-hidden="true"></div>
       <canvas id="wave" aria-label="播放波形"></canvas>
       <div class="times"><time id="time"></time><span id="range"></span><time id="duration"></time></div>
@@ -176,6 +184,9 @@
       </div>
       <div class="row options">
         <button id="mode" aria-label="播放顺序"></button>
+        <button id="playerEq" class="open-eq" aria-label="播放器 EQ 均衡器" aria-haspopup="dialog" aria-controls="equalizer">
+          <i data-icon="eq"></i>EQ
+        </button>
         <label>速度
           <select id="speed" aria-label="播放速度">
             <option value="0.5">0.5×</option><option value="0.75">0.75×</option>
@@ -194,6 +205,41 @@
         <h3>这首歌的笔记 <span id="markCount"></span></h3>
         <div id="trackMarks"></div>
       </section>
+    </dialog>
+    <dialog id="equalizer" aria-labelledby="eqTitle">
+      <div class="eq-head">
+        <div class="heading">
+          <h2 id="eqTitle">音效</h2>
+          <button id="eqReset" aria-label="重置全部音效">重置</button>
+          <button id="eqToggle" role="switch" aria-checked="true" aria-label="启用音效">
+            <span id="eqMode"></span><span class="eq-switch" aria-hidden="true"></span>
+          </button>
+          <button data-close class="icon" aria-label="关闭音效"><i data-icon="close"></i></button>
+        </div>
+        <div class="eq-tabs" role="group" aria-label="音效调节">
+          <button id="eqToneTab" aria-controls="eqPresets" aria-pressed="true">
+            均衡器<span id="eqName"></span>
+          </button>
+          <button id="eqSpaceTab" aria-controls="eqSpace" aria-pressed="false">
+            空间音效<span id="eqSceneName"></span>
+          </button>
+        </div>
+        <p id="eqStatus" class="error" role="status"></p>
+      </div>
+      <div id="eqPresets" role="group" aria-label="均衡器">
+        <div id="eqModes" role="group" aria-label="调节模式"></div>
+        <div id="eqBands" role="group" aria-label="十段均衡器，增益范围正负 12 分贝"></div>
+        <div class="row eq-legend">
+          <span>频率 Hz</span><span>增益 ±12 dB</span>
+        </div>
+        <div id="eqStyles" role="group" aria-label="均衡器预设"></div>
+      </div>
+      <div id="eqSpace" role="group" aria-label="空间音效" hidden>
+        <div id="eqScenes" role="group" aria-label="空间预设"></div>
+        <p id="eqDescription" aria-live="polite"></p>
+        <label for="eqAmount" class="row eq-amount">效果强度<output id="eqPercent" for="eqAmount"></output></label>
+        <input id="eqAmount" type="range" min="0" max="100" step="1" />
+      </div>
     </dialog>
     <dialog id="lineup" aria-label="播放队列">
       <div class="heading">

@@ -1,14 +1,18 @@
 import { createCollections } from './collections.js';
 import { ListenStore } from './store.js';
 import { MobilePlayer } from './player.js';
+import { ParticleVisualizer } from './visualizer.js';
 import { createPanels } from './motion.js';
 
 const $ = (id) => document.getElementById(id);
 const paths = {
+  spectrum: 'M3 10v4m3-7v10m3-14v18m3-14v10m3-7v4m3-9v14m3-10v6',
+  repeat: 'M3 12V8q0-3 3-3h12l-2-2m2 2-2 2M21 12v4q0 3-3 3H6l2 2m-2-2 2-2',
   calendar: 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM8 3v4m8-4v4M3 10h18M12 13v5m-2.5-2.5h5',
   albums: 'M4 8h16v13H4zM6 5h12M9 2h6m-2 14V11l3 1m-3 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
   collect: 'M3 5h18M3 11h10M3 17h7m7-4v8m-4-4h8',
   settings: 'M4 6h6m4 0h6M4 12h2m4 0h10M4 18h10m4 0h2M10 4v4m-4 2v4m8 2v4',
+  eq: 'M4 4v7m0 5v4M12 4v2m0 5v9M20 4v9m0 5v2M2 13.5h4M10 8.5h4M18 15.5h4',
   sync: 'M4 11a8 8 0 0 1 14-5l2 2m0-5v5h-5M20 13a8 8 0 0 1-14 5l-2-2m0 5v-5h5',
   library: 'M4 5v14m5-16v18m5-15v12m5-10v8',
   disc: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM8 8l1-1m6 10 1-1',
@@ -117,6 +121,159 @@ const player = new MobilePlayer({
   onTime: progress,
   canvas: $('wave')
 });
+function setupVisualizer() {
+  const toggle = $('visualizer-toggle');
+  const canvas = $('spectrum');
+  if (!toggle || !canvas) return;
+  const key = 'quxu.mobile.visualizer';
+  const display = new ParticleVisualizer(canvas);
+  let enabled = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved !== null) enabled = saved === 'on';
+  } catch {}
+  let lastFrame = 0;
+  function updateVisibility() {
+    toggle.hidden = !player.eq?.available;
+    canvas.hidden = !enabled || toggle.hidden;
+    toggle.setAttribute('aria-pressed', String(!canvas.hidden));
+    const visible = !canvas.hidden && $('player').open;
+    player.eq?.monitor(visible);
+    if (visible) display.draw(player.eq.spectrum());
+  }
+  toggle.onclick = () => {
+    enabled = !enabled;
+    try { localStorage.setItem(key, enabled ? 'on' : 'off'); } catch {}
+    updateVisibility();
+  };
+  player.onFrame = (now) => {
+    if (!player.eq.visualizing || now - lastFrame < 32 || document.hidden || panels.top() !== $('player')) return;
+    lastFrame = now;
+    display.draw(player.eq.spectrum(), now);
+  };
+  $('player').addEventListener('close', updateVisibility);
+  updateVisibility();
+  return updateVisibility;
+}
+const showSpectrum = setupVisualizer();
+
+function setupEqualizer(eq) {
+  const panel = $('equalizer');
+  const triggers = document.querySelectorAll('.open-eq');
+  const modes = [
+    { id: 'flat', label: '原声' },
+    { id: 'auto', label: '自动均衡' },
+    { id: 'custom', label: '手动调节' }
+  ];
+  const presets = [...modes, ...eq.presets.filter((preset) => preset.id !== 'flat')];
+  function showSpace(space) {
+    $('eqToneTab').setAttribute('aria-pressed', String(!space));
+    $('eqSpaceTab').setAttribute('aria-pressed', String(space));
+    $('eqPresets').hidden = space;
+    $('eqSpace').hidden = !space;
+    panel.scrollTop = 0;
+  }
+  $('eqToneTab').onclick = () => showSpace(false);
+  $('eqSpaceTab').onclick = () => showSpace(true);
+  for (const trigger of triggers) {
+    trigger.onclick = () => {
+      showSpace(false);
+      panels.show(panel);
+    };
+  }
+  const buttons = [];
+  function addPresets(container, rows) {
+    for (const { id, label } of rows) {
+      const button = make('button', '', label);
+      button.dataset.preset = id;
+      button.onclick = () => eq.select(id);
+      container.append(button);
+      buttons.push(button);
+    }
+  }
+  addPresets($('eqModes'), modes);
+  const groups = new Map([['听感', []], ['人声与乐器', []], ['曲风', []]]);
+  for (const item of eq.presets) {
+    if (item.id === 'flat') continue;
+    if (['bass', 'treble', 'clear', 'soft', 'warm', 'night', 'lofi'].includes(item.id))
+      groups.get('听感').push(item);
+    else if (['vocal', 'female', 'male', 'gospel', 'acoustic', 'piano', 'strings', 'drums'].includes(item.id))
+      groups.get('人声与乐器').push(item);
+    else groups.get('曲风').push(item);
+  }
+  for (const [label, items] of groups) {
+    $('eqStyles').append(make('h3', '', label));
+    addPresets($('eqStyles'), items);
+  }
+  const scenes = eq.scenes.map(({ id, label }) => {
+    const button = make('button', '', label);
+    button.dataset.scene = id;
+    button.onclick = () => eq.setScene(id);
+    $('eqScenes').append(button);
+    return button;
+  });
+  $('eqAmount').oninput = () => eq.setAmount($('eqAmount').valueAsNumber);
+  const sliders = eq.bands.map((hz, index) => {
+    const band = make('label', 'eq-band');
+    const level = make('span', 'eq-level');
+    const rail = make('span', 'eq-rail');
+    const slider = make('input', '');
+    Object.assign(slider, { type: 'range', min: '-12', max: '12', step: '1' });
+    slider.setAttribute('aria-label', hz + ' Hz');
+    slider.setAttribute('aria-orientation', 'vertical');
+    slider.oninput = () => eq.setBand(index, slider.valueAsNumber);
+    rail.append(slider);
+    band.append(level, rail, make('span', '', hz >= 1000 ? hz / 1000 + 'k' : hz));
+    $('eqBands').append(band);
+    return { slider, level, rail };
+  });
+  $('eqToggle').onclick = () => eq.setEnabled(!eq.enabled);
+  $('eqReset').onclick = () => eq.reset();
+  function sync() {
+    const name = eq.preset === 'auto'
+      ? '自动 · ' + eq.autoLabel
+      : presets.find((item) => item.id === eq.preset).label;
+    const scene = eq.scenes.find((item) => item.id === eq.scene);
+    const spatial = eq.scene !== 'off' && eq.amount > 0;
+    const active = eq.needsGraph;
+    for (const button of triggers) {
+      button.dataset.active = String(active);
+      button.title = 'EQ · ' + (active ? name + (spatial ? ' · ' + scene.label : '') : '原声');
+    }
+    $('eqName').textContent = name;
+    $('eqSceneName').textContent = scene.label;
+    if ($('eqDescription').textContent !== scene.description) $('eqDescription').textContent = scene.description;
+    $('eqAmount').disabled = !eq.available || eq.scene === 'off';
+    $('eqAmount').value = eq.amount;
+    $('eqAmount').setAttribute('aria-valuetext', eq.amount + '%');
+    $('eqPercent').value = eq.amount + '%';
+    $('eqStatus').textContent = eq.error || '';
+    $('eqToggle').setAttribute('aria-checked', String(eq.enabled));
+    $('eqToggle').disabled = $('eqReset').disabled = !eq.available;
+    $('eqMode').textContent = eq.enabled ? '开启' : '关闭';
+    for (const button of buttons) {
+      button.setAttribute('aria-pressed', String(eq.preset === button.dataset.preset));
+      button.disabled = !eq.available;
+    }
+    for (const button of scenes) {
+      button.setAttribute('aria-pressed', String(eq.scene === button.dataset.scene));
+      button.disabled = !eq.available;
+    }
+    sliders.forEach(({ slider, level, rail }, index) => {
+      const gain = eq.gains[index];
+      slider.disabled = !eq.available;
+      slider.value = gain;
+      level.textContent = (gain > 0 ? '+' : '') + gain;
+      slider.setAttribute('aria-valuetext', level.textContent + ' dB');
+      rail.style.setProperty('--gain', String(gain));
+    });
+  }
+  eq.onChange = sync;
+  sync();
+}
+// Installed players can briefly have a mix of old and new shell files while updating.
+if ($('equalizer') && player.eq?.scenes) setupEqualizer(player.eq);
+else for (const button of document.querySelectorAll('.open-eq')) button.hidden = true;
 const openCollections = createCollections({
   panels,
   clips: () => catalog,
@@ -131,7 +288,6 @@ const openCollections = createCollections({
   },
   play: (song, queue) => {
     player.clearRange();
-    player.setMode('order');
     player.play(song, queue);
   }
 });
@@ -524,8 +680,8 @@ function playback() {
     );
   action(
     $('mode'),
-    player.mode === 'random' ? 'shuffle' : player.mode,
-    { random: '随机播放', one: '单曲循环', order: '顺序播放' }[player.mode]
+    { random: 'shuffle', list: 'repeat', one: 'one', order: 'order' }[player.mode],
+    { random: '随机播放', one: '单曲循环', list: '列表循环', order: '顺序播放' }[player.mode]
   );
   $('mode').append($('mode').title);
   $('speed').value = String(player.speed);
@@ -549,6 +705,7 @@ function openPlayer(dragging = false, fromNote = false) {
     beforeClose: () => { savedScroll = dialog.scrollTop; }
   });
   dialog.scrollTop = fromNote ? 0 : savedScroll;
+  showSpectrum?.();
   player.redraw();
 }
 panels.onPull(openPlayer);
@@ -570,7 +727,7 @@ $('shuffle').onclick = () => {
   player.play(list[Math.floor(Math.random() * list.length)], list);
 };
 $('mode').onclick = () => {
-  player.setMode({ order: 'random', random: 'one', one: 'order' }[player.mode]);
+  player.setMode({ order: 'random', random: 'one', one: 'list', list: 'order' }[player.mode]);
 };
 $('speed').onchange = () => player.setSpeed(Number($('speed').value));
 $('pointA').onclick = () => player.setRange(player.position, null);
