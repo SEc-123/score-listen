@@ -132,7 +132,7 @@ export class MobilePlayer {
     this.onHistory(id);
   }
 
-  restore(clips, scope = 'local') {
+  restore(clips, scope = 'local', defaultQueue = () => clips) {
     if (this.scope && this.scope !== scope) this.clearHistory();
     const first = this.scope !== scope;
     this.scope = scope;
@@ -160,7 +160,7 @@ export class MobilePlayer {
     this.speed = speedOf(data.speed);
     if (this.clip) {
       this.queue = ids(data.queue).map((id) => catalog.get(id));
-      if (!this.queue.includes(this.clip)) this.queue = unique([this.clip, ...clips]);
+      if (!this.queue.includes(this.clip)) this.queue = unique([this.clip, ...defaultQueue(this.clip)]);
       this.duration = durationOf(this.clip);
       this.position = this.positions.get(this.clip.id) || 0;
     }

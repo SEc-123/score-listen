@@ -392,6 +392,10 @@ body:has(#locked:not([hidden])) .brand {
 .entry .info small {
   color: var(--muted);
 }
+.finished-time {
+  flex: none;
+  margin-inline: 12px 4px;
+}
 .listen-state {
   flex: none;
   flex-direction: column;
@@ -432,7 +436,9 @@ nav {
 }
 nav button {
   font-size: 12px;
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: 2px;
   gap: 4px;
   flex-direction: column;
   color: var(--muted);

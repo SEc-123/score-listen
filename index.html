@@ -10,7 +10,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src blob:; connect-src 'self' https://api.github.com; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"
     />
-    <title>曲序 · 随身灵感库</title>
+    <title>曲序</title>
     <link rel="icon" href="icon.svg" />
     <link rel="apple-touch-icon" href="icon-192.png" />
     <link rel="manifest" href="app.webmanifest" />
@@ -35,7 +35,7 @@
     <main>
       <section id="locked">
         <svg class="app-mark" aria-label="曲序" role="img" viewBox="0 0 32 32"><use href="#quxu-symbol"/></svg>
-        <h1>随身灵感库</h1>
+        <h1>曲序</h1>
         <p id="lockMessage">正在检查此设备…</p>
         <button class="primary" id="unlock" aria-haspopup="dialog" hidden><i data-icon="key"></i>连接私人曲库</button>
         <button id="reconnect" hidden>重试连接</button>
@@ -57,7 +57,7 @@
             autocomplete="off"
           />
         </div>
-        <div class="list-filters">
+        <div class="list-filters" id="inspirationFilters">
           <button type="button" id="added" aria-pressed="false" title="过去 7 天内添加的曲目">
             <i data-icon="calendar"></i>最近添加
           </button>
@@ -83,8 +83,9 @@
         <button id="miniNext" class="icon" aria-label="下一首"><i data-icon="next"></i></button>
         <progress max="1" value="0" aria-label="播放进度"></progress>
       </section>
-      <nav aria-label="随身灵感库">
+      <nav aria-label="曲序">
         <button data-tab="songs"><i data-icon="library"></i>灵感库</button>
+        <button data-tab="finished"><i data-icon="disc"></i>成品库</button>
         <button id="collections" aria-haspopup="dialog"><i data-icon="albums"></i>选集</button>
         <button data-tab="stars"><i data-icon="heart"></i>我的收藏</button>
         <button data-tab="marks"><i data-icon="note"></i>灵感笔记</button>
@@ -189,7 +190,7 @@
         <button id="loop" disabled>循环</button>
         <button id="note" aria-haspopup="dialog"><i data-icon="note"></i>记灵感</button>
       </div>
-      <section class="song-notes">
+      <section id="songNotes" class="song-notes">
         <h3>这首歌的笔记 <span id="markCount"></span></h3>
         <div id="trackMarks"></div>
       </section>

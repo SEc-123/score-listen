@@ -35,9 +35,13 @@ function requireValue(ok, message = '曲库内容格式异常，未覆盖已有�
 
 function checkedCatalog(data) {
   requireValue(data?.schema === 'quxu-listen/v1' && Array.isArray(data.genres) && Array.isArray(data.clips));
+  const finished = data.finished === undefined ? [] : data.finished;
+  requireValue(Array.isArray(finished) && finished.every((clip) =>
+    /^finished-[a-f0-9]{16}$/.test(clip?.id) && (clip.version === undefined || typeof clip.version === 'string')
+  ));
   const ids = new Set();
   for (const g of data.genres) requireValue(isId(g?.id) && typeof g.label === 'string');
-  for (const clip of data.clips) {
+  for (const clip of [...data.clips, ...finished]) {
     const file = clip?.audio;
     requireValue(
       isId(clip?.id) &&
@@ -815,7 +819,10 @@ export class ListenStore {
   async audio(clip) {
     const session = this.#authorized();
     const signal = this.#controller.signal;
-    const file = session.catalog.clips.find((c) => c.id === clip?.id)?.audio;
+    const entry =
+      session.catalog.clips.find((c) => c.id === clip?.id) ??
+      session.catalog.finished?.find((c) => c.id === clip?.id);
+    const file = entry?.audio;
     requireValue(
       file &&
         file.path === clip.audio?.path &&

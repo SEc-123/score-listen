@@ -11,6 +11,7 @@ const paths = {
   settings: 'M4 6h6m4 0h6M4 12h2m4 0h10M4 18h10m4 0h2M10 4v4m-4 2v4m8 2v4',
   sync: 'M4 11a8 8 0 0 1 14-5l2 2m0-5v5h-5M20 13a8 8 0 0 1-14 5l-2-2m0 5v-5h5',
   library: 'M4 5v14m5-16v18m5-15v12m5-10v8',
+  disc: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM8 8l1-1m6 10 1-1',
   play: 'M7 4l13 8-13 8z',
   pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
   previous: 'M5 5v14m14-14L8 12l11 7z',
@@ -88,7 +89,7 @@ async function pending(button, operation) {
     button.disabled = false;
   }
 }
-const labels = { songs: '灵感库', stars: '我的收藏', marks: '灵感笔记' };
+const labels = { songs: '灵感库', finished: '成品库', stars: '我的收藏', marks: '灵感笔记' };
 const syncText = {
   synced: '已同步',
   pending: '待同步',
@@ -104,6 +105,7 @@ let tab = 'songs',
   limit = 30,
   revision = null,
   catalog = [],
+  finished = [],
   genres = new Map(),
   list = [],
   editing = null;
@@ -136,7 +138,10 @@ const openCollections = createCollections({
 $('collections').onclick = () => openCollections();
 $('collect').onclick = () => player.clip && openCollections([player.clip.id]);
 
-const tags = (c) => [genres.get(c.genre), ...c.subgenres, ...c.moods].filter(Boolean).join(' · ');
+const isFinished = (c) => finished.some((item) => item.id === c.id);
+const tags = (c) => isFinished(c)
+  ? c.version || ''
+  : [genres.get(c.genre), ...c.subgenres, ...c.moods].filter(Boolean).join(' · ');
 const marks = () => Object.values(store.state.markers).filter((n) => !n.deleted);
 function theme(name) {
   const skin = ['jade', 'amber', 'indigo'].includes(name) ? name : 'jade';
@@ -257,13 +262,20 @@ function row(c, index, fromQueue = false) {
   const meta = make('small', '');
   if (recentAdditions.has(c.id)) meta.append(make('span', 'new-track', '最近添加'));
   meta.append(tags(c));
-  info.append(make('strong', '', title(c)), meta);
+  info.append(make('strong', '', title(c)));
+  if (meta.textContent) info.append(meta);
   trigger.append(number, info);
   trigger.onclick = () => {
     if (fromQueue) panels.dismiss($('lineup'));
     if (player.clip?.id === c.id) player.toggle();
     else player.play(c, fromQueue ? player.queue : list);
   };
+  if (isFinished(c)) {
+    el.classList.add('finished-entry');
+    el.append(trigger, make('time', 'finished-time', clock(c.duration)));
+    listeningState(el, c.id);
+    return el;
+  }
   const heart = make('button', 'icon heart');
   stars(heart, c);
   const add = make('button', 'icon');
@@ -363,9 +375,12 @@ for (const b of $('listening').children) b.onclick = () => {
 function renderList() {
   if (!revision) return;
   $('heading').textContent = labels[tab];
-  filters();
+  const inFinished = tab === 'finished', isNotes = tab === 'marks';
+  $('inspirationFilters').hidden = $('genres').hidden = inFinished;
+  $('query').placeholder = inFinished ? '搜索歌名或版本' : '搜索曲名、风格、情绪或笔记';
+  if (!inFinished) filters();
   const q = $('query').value.trim().normalize('NFKC').toLowerCase();
-  const all = marks(),
+  const all = inFinished ? [] : marks(),
     byId = new Map(catalog.map((c) => [c.id, c])),
     notes = new Map();
   if (q) {
@@ -374,20 +389,23 @@ function renderList() {
       notes.get(n.clipId).push(n.title, n.notes);
     }
   }
+  const matches = (fields) => fields.some((s) => s.normalize('NFKC').toLowerCase().includes(q));
   const accepts = (c, note = '') =>
     c &&
     (!added || recentAdditions.has(c.id)) &&
     (!listening || (listening === 'heard') === player.listened.has(c.id)) &&
     (!facet || (facet === 'recent' ? player.listened.has(c.id) && player.recent.includes(c.id) : c.genre === facet)) &&
-    [c.title, tags(c), note].some((s) => s.normalize('NFKC').toLowerCase().includes(q));
-  const isNotes = tab === 'marks';
-  list = catalog.filter(
-    (c) =>
-      (tab !== 'stars' || store.state.favorites[c.id]) &&
-      accepts(c, notes.get(c.id)?.join(' '))
-  );
-  if (facet === 'recent') list.sort((a, b) => player.recent.indexOf(a.id) - player.recent.indexOf(b.id));
-  else if (added) list.sort((a, b) => recentAdditions.get(b.id) - recentAdditions.get(a.id));
+    matches([c.title, tags(c), note]);
+  if (inFinished) list = finished.filter((c) => matches([c.title, tags(c)]));
+  else {
+    list = catalog.filter(
+      (c) =>
+        (tab !== 'stars' || store.state.favorites[c.id]) &&
+        accepts(c, notes.get(c.id)?.join(' '))
+    );
+    if (facet === 'recent') list.sort((a, b) => player.recent.indexOf(a.id) - player.recent.indexOf(b.id));
+    else if (added) list.sort((a, b) => recentAdditions.get(b.id) - recentAdditions.get(a.id));
+  }
   const rows = isNotes
     ? all
         .filter((n) => accepts(byId.get(n.clipId), n.title + ' ' + n.notes))
@@ -408,7 +426,7 @@ function renderList() {
     };
     $('entries').append(more);
   }
-  const filtered = q || facet || added || listening;
+  const filtered = q || (!inFinished && (facet || added || listening));
   $('empty').textContent =
     filtered
       ? added && !recentAdditions.size ? '过去 7 天没有新添加的曲目' : '没有匹配的内容'
@@ -416,7 +434,7 @@ function renderList() {
         ? '还没有收藏'
         : isNotes
           ? '播放时点「记灵感」留下时间笔记。'
-          : '曲库暂无作品';
+          : inFinished ? '还没有同步的成品音频' : '曲库暂无作品';
   $('empty').hidden = !!rows.length;
   $('clearFilters').hidden = !!rows.length || !filtered;
   highlight();
@@ -425,14 +443,16 @@ function highlight() {
   for (const el of document.querySelectorAll('.entry')) {
     const active = el.dataset.clip === player.clip?.id;
     el.classList.toggle('current', active);
-    const number = el.querySelector('.track-index');
-    const state = active ? (player.loading ? 'wait' : player.playing ? 'pause' : 'play') : '';
-    if (number.dataset.state === state || (!state && !number.dataset.state)) continue;
-    number.dataset.state = state;
-    number.replaceChildren(state ? icon(state) : number.dataset.index);
     const track = el.querySelector('.track');
     if (active) track.setAttribute('aria-current', 'true');
     else track.removeAttribute('aria-current');
+    const number = el.querySelector('.track-index');
+    const state = active
+      ? (player.loading ? 'wait' : player.playing ? 'pause' : 'play')
+      : (el.classList.contains('finished-entry') ? 'play' : '');
+    if (number.dataset.state === state || (!state && !number.dataset.state)) continue;
+    number.dataset.state = state;
+    number.replaceChildren(state ? icon(state) : number.dataset.index);
   }
 }
 let shownSecond;
@@ -460,7 +480,7 @@ function showMarks(c) {
   if (markRevision === revision && markClip === c) return;
   markRevision = revision;
   markClip = c;
-  const notes = marks().filter(n => n.clipId === c.id).sort((a,b) => a.startMs - b.startMs);
+  const notes = isFinished(c) ? [] : marks().filter(n => n.clipId === c.id).sort((a,b) => a.startMs - b.startMs);
   $('pins').replaceChildren(...notes.map(n => {
     const pin = make('i');
     const percent = value => Math.min(100, 100 * value / (1000 * c.duration));
@@ -493,7 +513,9 @@ function playback() {
   const index = player.queue.findIndex(item => item.id === c.id);
   $('queueIndex').textContent = index < 0 ? '' : (index + 1) + ' / ' + player.queue.length;
   $('playError').textContent = player.error;
-  stars($('star'), c);
+  const inFinished = isFinished(c);
+  for (const id of ['quickNote', 'note', 'songNotes', 'collect', 'star']) $(id).hidden = inFinished;
+  if (!inFinished) stars($('star'), c);
   for (const b of [$('miniPlay'), $('play')])
     action(
       b,
@@ -572,7 +594,7 @@ function editMark(note) {
 }
 $('quickNote').onclick = $('note').onclick = () => {
   const { clip, range } = player;
-  if (!clip) return;
+  if (!clip || isFinished(clip)) return;
   const ms = (time) => Math.round(Math.min(time, clip.duration) * 1000);
   const hasRange = range?.end != null && ms(range.end) - ms(range.start) >= 80;
   editMark({
@@ -665,6 +687,7 @@ function update() {
       revision = markRevision = markClip = null;
       browse.clear();
       catalog = [];
+      finished = [];
       refreshAdditions();
       list = [];
       genres.clear();
@@ -712,15 +735,16 @@ function update() {
     store.error ||
     (store.pendingCount
       ? store.pendingCount + ' 项更改待上传'
-      : (syncText[status] || '') + ' · ' + c.clips.length + ' 首');
+      : (syncText[status] || '') + ' · ' + c.clips.length + ' 首灵感 · ' + (c.finished?.length || 0) + ' 首成品');
   if (store.state.conflicts.length) $('details').textContent += ' · 同时编辑的笔记已保留副本';
   if (c !== revision) {
     const first = !revision;
     revision = c;
     catalog = c.clips;
+    finished = c.finished || [];
     refreshAdditions();
     genres = new Map(c.genres.map((g) => [g.id, g.label]));
-    player.restore(catalog, store.listeningScope);
+    player.restore([...catalog, ...finished], store.listeningScope, (clip) => isFinished(clip) ? finished : catalog);
     if (first) go('songs', true);
     else renderList();
     if ($('lineup').open) $('queued').replaceChildren(...player.queue.map((x,i) => row(x, i, true)));
