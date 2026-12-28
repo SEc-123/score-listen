@@ -1,8 +1,12 @@
+import { createCollections } from './collections.js';
 import { ListenStore } from './store.js';
 import { MobilePlayer } from './player.js';
+import { createPanels } from './motion.js';
 
 const $ = (id) => document.getElementById(id);
 const paths = {
+  albums: 'M4 8h16v13H4zM6 5h12M9 2h6m-2 14V11l3 1m-3 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  collect: 'M3 5h18M3 11h10M3 17h7m7-4v8m-4-4h8',
   settings: 'M4 6h6m4 0h6M4 12h2m4 0h10M4 18h10m4 0h2M10 4v4m-4 2v4m8 2v4',
   sync: 'M4 11a8 8 0 0 1 14-5l2 2m0-5v5h-5M20 13a8 8 0 0 1-14 5l-2-2m0 5v-5h5',
   library: 'M4 5v14m5-16v18m5-15v12m5-10v8',
@@ -10,6 +14,8 @@ const paths = {
   pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
   previous: 'M5 5v14m14-14L8 12l11 7z',
   next: 'M19 5v14M5 5l11 7-11 7z',
+  rewind: 'M9 1.8 5 5l4 3.2M5 5h7a8.4 8.4 0 1 1-8.3 7',
+  forward: 'M15 1.8 19 5l-4 3.2M19 5h-7a8.4 8.4 0 1 0 8.3 7',
   heart: 'M12 21C4 15 2 12 2 8.5c0-5.5 6.5-7.5 10-3 3.5-4.5 10-2.5 10 3C22 12 20 15 12 21Z',
   note: 'M12 4H5a2 2 0 0 0-2 2v13c0 1 .9 2 2 2h13a2 2 0 0 0 2-2v-7M18 3l3 3-10 10-4 1 1-4z',
   close: 'M6 6l12 12M6 18L18 6',
@@ -42,20 +48,18 @@ const make = (type, cls, text = '') => {
   return el;
 };
 const clock = (s) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
-function show(dialog) {
-  if (!dialog.open) dialog.showModal();
-}
+const panels = createPanels();
 function action(button, name, text) {
   button.replaceChildren(icon(name));
   button.setAttribute('aria-label', text);
   button.title = text;
 }
 for (const button of document.querySelectorAll('[data-close]'))
-  button.onclick = () => button.closest('dialog').close();
+  button.onclick = () => panels.dismiss(button.closest('dialog'));
 let timer;
 function toast(text) {
   const el = $('toast');
-  (Array.from(document.querySelectorAll('dialog[open]')).at(-1) || document.body).append(el);
+  (panels.top() || document.body).append(el);
   el.textContent = text;
   el.hidden = false;
   clearTimeout(timer);
@@ -70,6 +74,19 @@ const run = (fn) => async () => {
     toast(e.message || '暂时无法完成，请重试。');
   }
 };
+// Prevent repeated commits while keeping sub-200 ms operations free of spinners.
+async function pending(button, operation) {
+  if (button.disabled) return;
+  button.disabled = true;
+  const delay = setTimeout(() => button.setAttribute('aria-busy','true'), 200);
+  try {
+    await operation();
+  } finally {
+    clearTimeout(delay);
+    button.removeAttribute('aria-busy');
+    button.disabled = false;
+  }
+}
 const labels = { songs: '灵感库', stars: '我的收藏', marks: '灵感笔记' };
 const syncText = {
   synced: '已同步',
@@ -94,8 +111,23 @@ const player = new MobilePlayer({
   onTime: progress,
   canvas: $('wave')
 });
-const color = (c) =>
-  ['#e3b786', '#8ecfb9', '#aab3e3', '#e2a3aa', '#cfb483', '#93bdcf'][parseInt(c.audio.sha256[0], 16) % 6];
+const openCollections = createCollections({
+  panels,
+  clips: () => catalog,
+  read: () => store.state.collections || {},
+  write: async (changes) => {
+    await store.changeCollections(changes);
+    return store.state.collections;
+  },
+  play: (song, queue) => {
+    player.clearRange();
+    player.setMode('order');
+    player.play(song, queue);
+  }
+});
+$('collections').onclick = () => openCollections();
+$('collect').onclick = () => player.clip && openCollections([player.clip.id]);
+
 const tags = (c) => [genres.get(c.genre), ...c.subgenres, ...c.moods].filter(Boolean).join(' · ');
 const marks = () => Object.values(store.state.markers).filter((n) => !n.deleted);
 function theme(name) {
@@ -116,38 +148,88 @@ try {
 } catch {
   theme('jade');
 }
+const savingStars = new Set();
 function stars(button, c) {
   const saved = !!store.state.favorites[c.id];
   action(button, 'heart', (saved ? '取消收藏' : '收藏') + '《' + c.title + '》');
   button.setAttribute('aria-pressed', String(saved));
-  button.onclick = run(() => store.favorite(c.id, !store.state.favorites[c.id]));
+  button.onclick = run(() => pending(button, async () => {
+    if (savingStars.has(c.id)) return;
+    savingStars.add(c.id);
+    try { await store.favorite(c.id, !store.state.favorites[c.id]); }
+    finally { savingStars.delete(c.id); }
+  }));
 }
 const title = (c) => c.title.replace(/^曲序\s*·\s*/, '');
-function row(c, fromQueue = false) {
+// Long press invokes the same picker as the adjacent add button. Leave the
+// browser in charge of scrolling, and never toggle playback on release.
+let hold;
+function clearHold() {
+  clearTimeout(hold?.timer);
+  hold = null;
+}
+window.addEventListener('blur',clearHold);
+window.addEventListener('pointerdown',clearHold,true);
+document.addEventListener('visibilitychange',clearHold);
+function holdForCollection(trigger, add) {
+  let ignoreClick = false;
+  trigger.oncontextmenu = e => { if (hold || ignoreClick) e.preventDefault(); };
+  trigger.onpointerdown = e => {
+    ignoreClick = false;
+    if (e.pointerType !== 'touch' || !e.isPrimary) return;
+    hold = {x:e.clientX,y:e.clientY,timer:setTimeout(() => {
+      clearHold();
+      if (!trigger.isConnected) return;
+      ignoreClick = true;
+      add.click();
+    },480)};
+  };
+  trigger.onpointermove = e => {
+    if (hold && Math.hypot(e.clientX-hold.x,e.clientY-hold.y) >= 8) clearHold();
+  };
+  trigger.onpointerup = trigger.onpointercancel = trigger.onlostpointercapture = clearHold;
+  trigger.addEventListener('click',e => {
+    if (!ignoreClick || !e.detail) return;
+    ignoreClick = false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  },true);
+}
+function row(c, index, fromQueue = false) {
   const el = make('div', 'entry');
   el.dataset.clip = c.id;
   const trigger = make('button', 'track'),
-    record = make('span', 'record'),
+    number = make('span', 'track-index', String(index + 1).padStart(2, '0')),
     info = make('span', 'info');
-  record.style.setProperty('--cover', color(c));
+  number.setAttribute('aria-hidden', 'true');
+  number.dataset.index = number.textContent;
   trigger.setAttribute('aria-label', '试听《' + c.title + '》');
   info.append(make('strong', '', title(c)), make('small', '', tags(c)));
-  trigger.append(record, info);
+  trigger.append(number, info);
   trigger.onclick = () => {
-    if (fromQueue) $('lineup').close();
+    if (fromQueue) panels.dismiss($('lineup'));
     if (player.clip?.id === c.id) player.toggle();
     else player.play(c, fromQueue ? player.queue : list);
   };
   const heart = make('button', 'icon heart');
   stars(heart, c);
-  el.append(trigger, make('time', '', clock(c.duration)), heart);
+  const add = make('button', 'icon');
+  action(add, 'collect', '加入选集《' + c.title + '》');
+  add.setAttribute('aria-haspopup', 'dialog');
+  add.onclick = () => openCollections([c.id]);
+  holdForCollection(trigger, add);
+  el.append(trigger, make('time', '', clock(c.duration)), heart, add);
   return el;
+}
+function noteTime(note) {
+  const at = (ms) => clock(ms / 1000) + (ms % 1000 ? '.' + String(ms % 1000).padStart(3, '0').replace(/0+$/, '') : '');
+  return note.endMs == null ? clock(note.startMs / 1000) : at(note.startMs) + ' – ' + at(note.endMs);
 }
 function markRow(note) {
   const c = catalog.find((c) => c.id === note.clipId);
   if (!c) return document.createDocumentFragment();
   const el = make('div', 'mark-line'),
-    jump = make('button', 'at', clock(note.startMs / 1000)),
+    jump = make('button', 'at', noteTime(note)),
     info = make('div', 'info');
   const text =
     note.title.startsWith('标记 ') || note.title === '时间标记'
@@ -157,14 +239,21 @@ function markRow(note) {
   const edit = make('button', 'icon');
   action(edit, 'note', '编辑笔记');
   edit.onclick = () => editMark(note);
+  if (note.endMs != null) {
+    jump.classList.add('interval');
+    jump.setAttribute('aria-label', '循环试听 ' + noteTime(note));
+  }
   jump.onclick = () => {
     const t = note.startMs / 1000;
-    if (player.clip?.id === c.id) {
+    if (player.clip?.id !== c.id) player.play(c, catalog, t);
+    if (note.endMs != null) {
+      player.setRange(t, note.endMs / 1000, true);
+    } else {
       player.clearRange();
       player.seek(t);
-      if (!player.wanted) player.toggle();
-    } else player.play(c, catalog, t);
-    openPlayer();
+    }
+    if (!player.wanted) player.toggle();
+    openPlayer(false, true);
   };
   el.append(jump, info, edit);
   return el;
@@ -182,6 +271,9 @@ function filters() {
         facet = k;
         limit = 30;
         renderList();
+        const current = $('genres').querySelector('[aria-pressed=true]');
+        current?.focus({preventScroll:true});
+        current?.scrollIntoView({block:'nearest', inline:'nearest'});
       };
       return b;
     })
@@ -194,7 +286,14 @@ function renderList() {
   filters();
   const q = $('query').value.trim().normalize('NFKC').toLowerCase();
   const all = marks(),
-    byId = new Map(catalog.map((c) => [c.id, c]));
+    byId = new Map(catalog.map((c) => [c.id, c])),
+    notes = new Map();
+  if (q) {
+    for (const n of all) {
+      if (!notes.has(n.clipId)) notes.set(n.clipId, []);
+      notes.get(n.clipId).push(n.title, n.notes);
+    }
+  }
   const accepts = (c, note = '') =>
     c &&
     (!facet || (facet === 'recent' ? player.recent.includes(c.id) : c.genre === facet)) &&
@@ -203,13 +302,7 @@ function renderList() {
   list = catalog.filter(
     (c) =>
       (tab !== 'stars' || store.state.favorites[c.id]) &&
-      accepts(
-        c,
-        all
-          .filter((n) => n.clipId === c.id)
-          .map((n) => n.title + ' ' + n.notes)
-          .join(' ')
-      )
+      accepts(c, notes.get(c.id)?.join(' '))
   );
   if (facet === 'recent') list.sort((a, b) => player.recent.indexOf(a.id) - player.recent.indexOf(b.id));
   const rows = isNotes
@@ -219,13 +312,16 @@ function renderList() {
     : list;
   $('shuffle').hidden = isNotes || !rows.length;
   $('count').textContent = rows.length + (isNotes ? ' 条' : ' 首');
-  $('entries').replaceChildren(...rows.slice(0, limit).map((r) => (isNotes ? markRow(r) : row(r))));
+  const elements = rows.slice(0, limit).map((r, i) => (isNotes ? markRow(r) : row(r, i)));
+  $('entries').replaceChildren(...elements);
   if (rows.length > limit) {
     const more = make('button', '', '显示更多');
     more.id = 'more';
     more.onclick = () => {
+      const first = limit;
       limit += 30;
       renderList();
+      $('entries').children[first]?.querySelector('button')?.focus();
     };
     $('entries').append(more);
   }
@@ -238,37 +334,76 @@ function renderList() {
           ? '播放时点「记灵感」留下时间笔记。'
           : '曲库暂无作品';
   $('empty').hidden = !!rows.length;
+  $('clearFilters').hidden = !!rows.length || !(q || facet);
   highlight();
 }
 function highlight() {
   for (const el of document.querySelectorAll('.entry')) {
     const active = el.dataset.clip === player.clip?.id;
     el.classList.toggle('current', active);
-    el.querySelector('.record').replaceChildren(
-      ...(active ? [icon(player.loading ? 'wait' : player.playing ? 'pause' : 'play')] : [])
-    );
+    const number = el.querySelector('.track-index');
+    const state = active ? (player.loading ? 'wait' : player.playing ? 'pause' : 'play') : '';
+    if (number.dataset.state === state || (!state && !number.dataset.state)) continue;
+    number.dataset.state = state;
+    number.replaceChildren(state ? icon(state) : number.dataset.index);
+    const track = el.querySelector('.track');
+    if (active) track.setAttribute('aria-current', 'true');
+    else track.removeAttribute('aria-current');
   }
 }
+let shownSecond;
+const rangeTime = t => {
+  const ticks = Math.round(t * 100);
+  return clock(ticks / 100) + '.' + String(ticks % 100).padStart(2, '0');
+};
 function progress() {
   const t = player.position || 0,
     d = player.duration || 0,
     r = player.range;
   $('mini').querySelector('progress').value = d ? t / d : 0;
-  $('time').textContent = clock(t);
-  $('duration').textContent = clock(d);
-  $('range').textContent = r
-    ? 'A ' + clock(r.start) + ' — ' + (r.end == null ? '…' : 'B ' + clock(r.end))
-    : '';
+  const next = Math.floor(t) + ':' + d;
+  if (shownSecond !== next) {
+    shownSecond = next;
+    $('time').textContent = clock(t);
+    $('duration').textContent = clock(d);
+    if (!player.error && !player.loading) $('mini').querySelector('small').textContent = clock(t) + ' / ' + clock(d);
+  }
+  const text = r ? 'A ' + rangeTime(r.start) + ' — ' + (r.end == null ? '…' : 'B ' + rangeTime(r.end)) : '';
+  if ($('range').textContent !== text) $('range').textContent = text;
+}
+let markRevision, markClip;
+function showMarks(c) {
+  if (markRevision === revision && markClip === c) return;
+  markRevision = revision;
+  markClip = c;
+  const notes = marks().filter(n => n.clipId === c.id).sort((a,b) => a.startMs - b.startMs);
+  $('pins').replaceChildren(...notes.map(n => {
+    const pin = make('i');
+    const percent = value => Math.min(100, 100 * value / (1000 * c.duration));
+    pin.style.left = percent(n.startMs) + '%';
+    if (n.endMs) pin.style.width = (percent(n.endMs) - percent(n.startMs)) + '%';
+    return pin;
+  }));
+  $('markCount').textContent = notes.length ? String(notes.length) : '';
+  $('trackMarks').replaceChildren(...(notes.length ? notes.map(markRow) :
+    [make('p', 'no-marks', '拖动波形可循环选段，点「记灵感」保存时间和想法。')]));
 }
 function playback() {
   const c = player.clip;
   $('mini').hidden = !c;
   if (!c || !revision) return;
+  if (shownSong !== c.id) {
+    shownSong = c.id;
+    savedScroll = $('player').scrollTop = 0;
+  }
   $('mini').querySelector('strong').textContent = title(c);
-  $('mini').querySelector('small').textContent = player.error || (player.loading ? '正在读取音频…' : tags(c));
+  shownSecond = null;
+  $('mini').querySelector('small').textContent = player.error || (player.loading ? '正在读取音频…' : '');
   $('song').textContent = title(c);
   $('tags').textContent = tags(c);
-  for (const el of [$('mini'), document.querySelector('.sleeve')]) el.style.setProperty('--cover', color(c));
+  $('playState').textContent = player.error ? '播放失败' : player.loading ? '正在加载' : player.playing ? '正在播放' : '已暂停';
+  const index = player.queue.findIndex(item => item.id === c.id);
+  $('queueIndex').textContent = index < 0 ? '' : (index + 1) + ' / ' + player.queue.length;
   $('playError').textContent = player.error;
   stars($('star'), c);
   for (const b of [$('miniPlay'), $('play')])
@@ -282,34 +417,41 @@ function playback() {
     player.mode === 'random' ? 'shuffle' : player.mode,
     { random: '随机播放', one: '单曲循环', order: '顺序播放' }[player.mode]
   );
-  $('speed').textContent = player.speed + '×';
+  $('mode').append($('mode').title);
+  $('speed').value = String(player.speed);
   const r = player.range;
   $('pointA').textContent = r ? '重设 A' : '设 A 点';
   $('pointB').textContent = r?.end != null ? '清除' : '设 B 点';
   $('pointB').disabled = !r;
   $('loop').disabled = r?.end == null;
   $('loop').setAttribute('aria-pressed', String(!!r?.looping));
-  $('trackMarks').replaceChildren(
-    ...marks()
-      .filter((n) => n.clipId === c.id)
-      .sort((a, b) => a.startMs - b.startMs)
-      .map(markRow)
-  );
+  showMarks(c);
   highlight();
   progress();
 }
-function openPlayer() {
-  show($('player'));
+let shownSong, savedScroll = 0;
+function openPlayer(dragging = false, fromNote = false) {
+  const dialog = $('player');
+  panels.show(dialog, {
+    anchor: $('mini'),
+    trigger: fromNote ? undefined : $('openPlayer'),
+    dragging,
+    beforeClose: () => { savedScroll = dialog.scrollTop; }
+  });
+  dialog.scrollTop = fromNote ? 0 : savedScroll;
   player.redraw();
 }
-$('openPlayer').onclick = openPlayer;
+panels.onPull(openPlayer);
+$('openPlayer').onclick = () => openPlayer();
 $('miniPlay').onclick = $('play').onclick = () => player.toggle();
 $('miniNext').onclick = $('next').onclick = () => player.next();
 $('prev').onclick = () => player.previous();
+$('rewind').onclick = () => player.seek(player.position - 5);
+$('forward').onclick = () => player.seek(player.position + 5);
 $('queue').onclick = () => {
-  $('queued').replaceChildren(...player.queue.map((c) => row(c, true)));
+  $('queued').replaceChildren(...player.queue.map((c, i) => row(c, i, true)));
   highlight();
-  show($('lineup'));
+  panels.show($('lineup'));
   $('queued').querySelector('.current')?.scrollIntoView({ block: 'center' });
 };
 $('shuffle').onclick = () => {
@@ -319,12 +461,8 @@ $('shuffle').onclick = () => {
 };
 $('mode').onclick = () => {
   player.setMode({ order: 'random', random: 'one', one: 'order' }[player.mode]);
-  toast($('mode').title);
 };
-$('speed').onclick = () => {
-  const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
-  player.setSpeed(speeds[(speeds.indexOf(player.speed) + 1) % speeds.length]);
-};
+$('speed').onchange = () => player.setSpeed(Number($('speed').value));
 $('pointA').onclick = () => player.setRange(player.position, null);
 $('pointB').onclick = () => {
   if (player.range?.end != null) return player.clearRange();
@@ -337,29 +475,38 @@ function editMark(note) {
   if (!c) return;
   editing = { ...note };
   $('memoTitle').textContent = note.id ? '编辑笔记' : '记录灵感';
-  $('at').textContent = clock(note.startMs / 1000) + '　' + title(c);
+  $('at').textContent = (note.endMs == null ? '' : '循环区间 ') + noteTime(note) + '　' + title(c);
   $('words').value = note.notes || '';
   $('discard').hidden = !note.id;
-  show($('editor'));
+  panels.show($('editor'), {canDismiss: () => !$('save').disabled &&
+    (!dirtyNote() || confirm('放弃尚未保存的笔记修改？'))});
   $('words').focus();
 }
-$('note').onclick = () =>
+$('quickNote').onclick = $('note').onclick = () => {
+  const { clip, range } = player;
+  if (!clip) return;
+  const ms = (time) => Math.round(Math.min(time, clip.duration) * 1000);
+  const hasRange = range?.end != null && ms(range.end) - ms(range.start) >= 80;
   editMark({
-    clipId: player.clip.id,
-    startMs: Math.round(Math.min(player.position, player.clip.duration) * 1000),
+    clipId: clip.id,
+    startMs: ms(hasRange ? range.start : player.position),
+    ...(hasRange ? { endMs: ms(range.end) } : {}),
     title: '时间标记'
   });
+};
 async function commitMark(removing) {
   if (!editing || $('save').disabled) return;
   if (!removing && !$('words').value.trim()) return toast('请写下笔记内容');
-  $('save').disabled = $('discard').disabled = true;
-  try {
-    await store.mark({ ...editing, notes: $('words').value.trim(), deleted: removing });
-    $('editor').close();
-    toast(removing ? '已删除' : '已保存时间笔记');
-  } finally {
-    $('save').disabled = $('discard').disabled = false;
-  }
+  await pending($('save'), async () => {
+    $('discard').disabled = $('words').readOnly = true;
+    try {
+      await store.mark({ ...editing, notes: $('words').value.trim(), deleted: removing });
+      panels.dismiss($('editor'), {force:true});
+      toast(removing ? '已删除' : '已在本机保存笔记');
+    } finally {
+      $('discard').disabled = $('words').readOnly = false;
+    }
+  });
 }
 $('memo').onsubmit = (e) => {
   e.preventDefault();
@@ -368,43 +515,80 @@ $('memo').onsubmit = (e) => {
 $('discard').onclick = () => {
   if (confirm('删除这条时间笔记？')) run(() => commitMark(true))();
 };
+const dirtyNote = () => editing && $('words').value !== (editing.notes || '');
+window.addEventListener('beforeunload', event => {
+  if ($('editor').open && dirtyNote()) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+});
 $('editor').onclose = () => {
   editing = null;
   $('words').value = '';
 };
-function go(id) {
+// Keep browse positions in this tab only. They may include private search terms.
+const browse = new Map();
+function go(id, reset = false) {
+  const direction = Object.keys(labels).indexOf(id) - Object.keys(labels).indexOf(tab);
+  if (!reset && id !== tab) browse.set(tab, {
+    q: $('query').value, facet, limit, y: window.scrollY, x: $('genres').scrollLeft
+  });
+  const previous = !reset && id !== tab ? browse.get(id) : null;
   tab = id;
-  facet = '';
-  limit = 30;
-  $('query').value = '';
+  facet = previous?.facet ?? '';
+  limit = previous?.limit ?? 30;
+  $('query').value = previous?.q ?? '';
   for (const b of document.querySelectorAll('[data-tab]')) {
     if (b.dataset.tab === id) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   }
   renderList();
-  window.scrollTo(0, 0);
+  $('genres').scrollLeft = previous?.x ?? 0;
+  window.scrollTo(0, previous?.y ?? 0);
+  if (direction && !reset && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const list = $('entries');
+    list.getAnimations().forEach(a => a.cancel());
+    list.animate([
+      {transform:'translateX(' + Math.sign(direction)*12 + 'px)',opacity:.65},
+      {transform:'none',opacity:1}
+    ], {duration:220,easing:'cubic-bezier(.2,.7,.2,1)'});
+  }
 }
 for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => go(b.dataset.tab);
 $('query').oninput = () => {
   limit = 30;
   renderList();
 };
+$('clearFilters').onclick = () => {
+  go(tab, true);
+  $('query').focus();
+};
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--dock', $('dock').offsetHeight + 'px');
+}).observe($('dock'));
 function update() {
   const c = store.catalog;
   $('collection').hidden = $('dock').hidden = $('account').hidden = $('sync').hidden = !c;
   $('locked').hidden = !!c;
   if (!c) {
     if (revision) {
-      revision = null;
+      revision = markRevision = markClip = null;
+      browse.clear();
       catalog = [];
       list = [];
       genres.clear();
       player.clearHistory();
-      for (const d of document.querySelectorAll('dialog[open]')) d.close();
+      panels.clear();
+      shownSong = undefined;
+      savedScroll = 0;
       for (const id of [
         'genres',
         'entries',
         'trackMarks',
+        'markCount',
+        'pins',
+        'playState',
+        'queueIndex',
         'queued',
         'song',
         'tags',
@@ -421,7 +605,7 @@ function update() {
     }
     $('lockMessage').textContent =
       store.error ||
-      (store.status === 'syncing' ? '正在核验设备…' : '连接后，即可听歌、收藏旋律和记录时间笔记。');
+      (store.status === 'syncing' ? '正在核验设备…' : '首次连接需要 GitHub 授权。');
     $('unlock').hidden = store.status === 'syncing';
     $('reconnect').hidden = !store.error;
     return;
@@ -441,19 +625,35 @@ function update() {
     catalog = c.clips;
     genres = new Map(c.genres.map((g) => [g.id, g.label]));
     player.restore(catalog);
-    if (first) go('songs');
+    if (first) go('songs', true);
     else renderList();
-    if ($('lineup').open) $('queued').replaceChildren(...player.queue.map((x) => row(x, true)));
+    if ($('lineup').open) $('queued').replaceChildren(...player.queue.map((x,i) => row(x, i, true)));
     playback();
   }
 }
-$('settings').onclick = () => show($('prefs'));
+$('settings').onclick = () => panels.show($('prefs'), {canDismiss: () => !$('logout').disabled});
 $('unlock').onclick = () => {
   $('authError').textContent = '';
-  show($('connect'));
+  $('authSteps').open = true;
+  panels.show($('connect'), {canDismiss: () => !$('submit').disabled});
+  $('connect').scrollTop = 0;
+};
+$('copyRepo').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('repoName').textContent);
+    toast('已复制仓库名，可在 GitHub 搜索框粘贴。');
+  } catch {
+    toast('请长按仓库名，选择「复制」。');
+  }
+};
+const tokenGuide = $('tokenGuide').textContent;
+$('github').onclick = () => {
+  $('authSteps').open = false;
+  $('tokenGuide').textContent = '在 GitHub 复制生成的令牌，粘贴到下方。点第 1 步可重新查看授权设置。';
 };
 $('connect').onclose = () => {
   $('token').value = '';
+  $('tokenGuide').textContent = tokenGuide;
 };
 $('auth').onsubmit = async (e) => {
   e.preventDefault();
@@ -465,23 +665,34 @@ $('auth').onsubmit = async (e) => {
   $('authError').textContent = '';
   try {
     await connection;
-    $('connect').close();
+    panels.dismiss($('connect'), {force:true});
   } catch (e) {
-    $('authError').textContent = e.message;
+    $('authError').textContent = e.status === 'expired'
+      ? '无法访问私人曲库。请检查令牌是否过期，以及第 1 步中的仓库和读写权限。'
+      : e.status === 'offline'
+        ? '连接失败，请检查网络后重新粘贴令牌。'
+        : e.message;
+    if ($('connect').open) $('authError').scrollIntoView({ block: 'nearest' });
   } finally {
     $('submit').disabled = false;
     $('submit').textContent = '连接并记住此设备';
   }
 };
 $('logout').onclick = run(async () => {
+  if ($('logout').disabled) return;
   if (store.pendingCount && !confirm('尚有未上传的修改。退出会清除本机待传记录，仍要退出？')) return;
-  await store.logout();
-  $('prefs').close();
+  $('logout').disabled = true;
+  try {
+    await store.logout();
+    panels.dismiss($('prefs'), {force:true});
+  } finally {
+    $('logout').disabled = false;
+  }
 });
-$('sync').onclick = $('refresh').onclick = run(async () => {
+$('sync').onclick = $('refresh').onclick = run(() => pending($('sync'), async () => {
   await store.sync();
-  toast('已同步');
-});
+  toast(syncText[store.status] || '同步状态已更新');
+}));
 $('reconnect').onclick = run(() => store.restore());
 const poll = () => {
   if (revision && !document.hidden && navigator.onLine) store.sync().catch(() => {});

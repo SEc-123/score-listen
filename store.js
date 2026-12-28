@@ -7,9 +7,16 @@ const utf8 = new TextEncoder();
 const text = new TextDecoder('utf-8', { fatal: true });
 const hashPattern = /^[a-f0-9]{64}$/;
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
+const collectionId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const tokenPattern = /^github_pat_[a-zA-Z0-9_]{16,220}$/;
 const record = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
-const empty = () => ({ schema: 'quxu-listen-state/v1', favorites: {}, markers: {}, conflicts: [] });
+const empty = () => ({
+  schema: 'quxu-listen-state/v1',
+  favorites: {},
+  markers: {},
+  conflicts: [],
+  collections: {}
+});
 const isId = (key) =>
   typeof key === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(key) && !(key in Object.prototype);
 const strings = (list) => Array.isArray(list) && list.every((item) => typeof item === 'string');
@@ -58,10 +65,12 @@ function checkedMarker(row) {
     typeof row?.id === 'string' &&
       uuid.test(row.id) &&
       isId(row.clipId) &&
-      Object.keys(row).length === 6 &&
+      Object.keys(row).length === (Object.hasOwn(row, 'endMs') ? 7 : 6) &&
       Number.isSafeInteger(row.startMs) &&
       row.startMs >= 0 &&
       row.startMs <= 7200000 &&
+      (!Object.hasOwn(row, 'endMs') ||
+        (Number.isSafeInteger(row.endMs) && row.endMs - row.startMs >= 80 && row.endMs <= 7200000)) &&
       typeof row.title === 'string' &&
       row.title.trim() &&
       [...row.title].length <= 240 &&
@@ -73,35 +82,108 @@ function checkedMarker(row) {
   return row;
 }
 
+const sameOrder = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
+
+function checkedCollection(id, row, editing = false) {
+  requireValue(
+    typeof id === 'string' &&
+      collectionId.test(id) &&
+      record(row) &&
+      row.id === id &&
+      Object.keys(row).length === 4 &&
+      typeof row.deleted === 'boolean' &&
+      typeof row.name === 'string' &&
+      Array.isArray(row.clipIds),
+    '选集格式无效，请重新打开。'
+  );
+  const name = row.name.trim();
+  requireValue(
+    name && [...name].length <= 64 && !/[\p{Cc}\p{Cs}]/u.test(row.name),
+    '选集名称需为 1 至 64 个字符，不能含控制字符。'
+  );
+  const clipIds = [...new Set(row.clipIds)];
+  requireValue(clipIds.every(isId), '选集中的曲目标识无效。');
+  // Normalize a user's draft, but never silently rewrite a malformed remote document or snapshot.
+  if (!editing) {
+    requireValue(
+      name === row.name && clipIds.length === row.clipIds.length && (!row.deleted || !clipIds.length),
+      '选集记录格式异常，未覆盖已有记录。'
+    );
+  }
+  return { id, name, clipIds: row.deleted ? [] : clipIds, deleted: row.deleted };
+}
+
+function equalCollection(a, b) {
+  if (!a || !b) return !a && !b;
+  return a.id === b.id && a.name === b.name && a.deleted === b.deleted && sameOrder(a.clipIds, b.clipIds);
+}
+
+function mergeCollection(base, local, remote) {
+  if (!remote) return local;
+  if (equalCollection(local, base) || equalCollection(local, remote) || remote.deleted) return remote;
+  if (equalCollection(remote, base) || local.deleted) return local;
+
+  // A removal wins for members shared at the last sync. Keep additions made on either side.
+  const original = base?.clipIds || [];
+  const old = new Set(original),
+    here = new Set(local.clipIds),
+    there = new Set(remote.clipIds);
+  const reordered = !sameOrder(
+    local.clipIds.filter((id) => old.has(id)),
+    original.filter((id) => here.has(id))
+  );
+  const first = reordered ? here : there,
+    second = reordered ? there : here;
+  const clipIds = [...first].filter((id) => !old.has(id) || second.has(id));
+  for (const id of second) if (!old.has(id) && !first.has(id)) clipIds.push(id);
+  return { ...remote, name: local.name !== base?.name ? local.name : remote.name, clipIds };
+}
+
 function checkedState(data) {
   requireValue(
     data?.schema === 'quxu-listen-state/v1' &&
-      Object.keys(data).length === 4 &&
+      Object.keys(data).length === (Object.hasOwn(data, 'collections') ? 5 : 4) &&
+      (!Object.hasOwn(data, 'collections') || record(data.collections)) &&
       record(data.markers) &&
       record(data.favorites) &&
       Array.isArray(data.conflicts)
   );
   requireValue(
     utf8.encode(JSON.stringify(data)).byteLength <= 1024 * 1024,
-    '标记和收藏共超过 1 MB，请先缩短笔记。'
+    '标记、收藏和选集共超过 1 MB，请先精简内容。'
   );
   for (const [id, value] of Object.entries(data.favorites))
     requireValue(isId(id) && typeof value === 'boolean');
   for (const [id, value] of Object.entries(data.markers)) requireValue(checkedMarker(value).id === id);
+  for (const [id, value] of Object.entries(data.collections || {})) checkedCollection(id, value);
   return data;
 }
 
 function equalMarker(a, b) {
   return (
-    a === b || (!!a && !!b && ['clipId', 'startMs', 'title', 'notes', 'deleted'].every((k) => a[k] === b[k]))
+    a === b || (!!a && !!b && ['clipId', 'startMs', 'endMs', 'title', 'notes', 'deleted'].every((k) => a[k] === b[k]))
   );
 }
 
 // Keep a stable fork ID across retries, including a PUT whose response was lost.
-function merge(remote, pending, detectConflicts = true) {
+function merge(remote, pending, detectConflicts = true, knownCollections) {
   const next = structuredClone(remote);
+  // Older clients can omit collections. Only an explicit tombstone deletes a collection.
+  for (const [id, row] of Object.entries(knownCollections || {})) {
+    if (!next.collections?.[id] || (row.deleted && !next.collections[id].deleted))
+      (next.collections ??= {})[id] = row;
+  }
   const forks = new Map();
   for (const op of pending) {
+    if (op.group === 'collections') {
+      const list = (next.collections ??= {});
+      // A PUT may have committed without returning. Preserve edits made after
+      // that PUT, even when the user changed back to the original value.
+      const applied = op.attempt && equalCollection(op.attempt.result, list[op.id]);
+      const base = applied ? op.attempt.sent : op.before;
+      list[op.id] = detectConflicts ? mergeCollection(base, op.value, list[op.id]) : op.value;
+      continue;
+    }
     if (op.group === 'favorites') {
       next.favorites[op.id] = op.value;
       continue;
@@ -162,7 +244,7 @@ function transaction(db, name, mode, use) {
 
 const read = (db, name, id) => transaction(db, name, 'readonly', (t) => t.objectStore(name).get(id));
 
-// Web Locks coordinates the app tab and the installed shortcut. Never hold a lock during network I/O.
+// Keep the local write lock independent of the network sync lock so edits never wait for a PUT.
 let localWrite = Promise.resolve();
 function serialize(run) {
   if (navigator.locks) return navigator.locks.request(DEVICE, run);
@@ -192,13 +274,26 @@ function decrypt(key, name, value) {
 async function loadSession(db) {
   const box = await read(db, 'vault', 'session');
   if (!box) return null;
-  return { key: box.key, data: parse(await decrypt(box.key, 'session', box)) };
+  return { key: box.key, iv: box.iv, data: parse(await decrypt(box.key, 'session', box)) };
 }
 
-async function saveSession(db, key, data) {
+async function saveSession(db, key, data, previousIV) {
   const box = await seal(key, 'session', utf8.encode(JSON.stringify(data)));
-  const write = () =>
-    transaction(db, 'vault', 'readwrite', (t) => t.objectStore('vault').put({ key, ...box }, 'session'));
+  // Each encrypted snapshot already has a unique IV. Compare inside the
+  // write transaction for browsers without cross-tab Web Locks.
+  let written;
+  const write = () => {
+    written = false;
+    return transaction(db, 'vault', 'readwrite', (tx) => {
+      const vault = tx.objectStore('vault');
+      const request = vault.get('session');
+      request.onsuccess = () => {
+        if (!sameOrder(request.result?.iv ?? [], previousIV ?? [])) return;
+        vault.put({ key, ...box }, 'session');
+        written = true;
+      };
+    });
+  };
   try {
     await write();
   } catch (error) {
@@ -207,6 +302,7 @@ async function saveSession(db, key, data) {
     await transaction(db, 'audio', 'readwrite', (t) => t.objectStore('audio').clear());
     await write();
   }
+  return written;
 }
 
 async function cacheAudio(db, id, box) {
@@ -317,21 +413,22 @@ async function documentFile(session, path, signal) {
   return { sha: entry.sha, value: parse(bytes) };
 }
 
-async function exchange(session, pending, signal) {
+async function exchange(session, pending, signal, knownCollections, beforePut) {
   const catalog = checkedCatalog((await documentFile(session, 'catalog.json', signal)).value);
   for (let attempt = 0; attempt < 3; attempt++) {
     const file = await documentFile(session, 'state.json', signal);
     const remote = checkedState(file.value);
-    const { next, forks } = merge(remote, pending);
+    const { next, forks } = merge(remote, pending, true, knownCollections);
     checkedState(next);
     if (JSON.stringify(remote) === JSON.stringify(next)) return { catalog, state: remote, forks };
+    if (pending.some((op) => op.group === 'collections')) await beforePut(next.collections);
     try {
       const commit = parse(
         await request(session, 'state.json', {
           signal,
           put: {
             branch: 'feedback',
-            message: '同步曲序收藏和标记',
+            message: '同步曲序选集、收藏和标记',
             sha: file.sha,
             content: encodeJSON(next)
           }
@@ -349,12 +446,17 @@ const cancelled = () => new ListenError('已退出，请重新连接。', 'locke
 const friendly = (error) =>
   error instanceof ListenError ? error : new ListenError('设备存储不可用，请检查浏览器权限和剩余空间。');
 
-function remaining(pending, sent, forks) {
+function remaining(pending, sent, forks, state) {
   // A second tap while PUT was in flight must survive the acknowledgement.
   return pending.flatMap((op) => {
     const previous = sent.find((p) => p.group === op.group && p.id === op.id);
+    if (previous && previous.change === op.change) return [];
+    if (op.group === 'collections') {
+      const before = state.collections?.[op.id] ?? null;
+      const value = mergeCollection(previous?.value ?? op.before, op.value, before);
+      return equalCollection(value, before) ? [] : [{ ...op, before, value, attempt: undefined }];
+    }
     if (!previous) return [op];
-    if (previous.change === op.change) return [];
     const id = op.group === 'markers' && forks.get(op.id);
     if (id)
       return [
@@ -438,6 +540,7 @@ export class ListenStore {
     this.#session = data;
     this.#catalog = structuredClone(data.catalog);
     this.#view = merge(data.base, structuredClone(data.pending), false).next;
+    this.#view.collections ??= {};
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => this.#ensureLease(), data.until - Date.now() + 1);
     this.#notify(status || (data.pending.length ? 'pending' : 'synced'), message);
@@ -455,17 +558,20 @@ export class ListenStore {
   }
   async #persist(signal, id, update) {
     return serialize(async () => {
-      this.#guard(signal);
-      const box = await loadSession(this.#db);
-      if ((box?.data.id || null) !== id) throw cancelled();
-      const key =
-        box?.key ||
-        (await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']));
-      const data = update(box?.data);
-      this.#guard(signal);
-      await saveSession(this.#db, key, data);
-      this.#guard(signal);
-      return data;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        this.#guard(signal);
+        const box = await loadSession(this.#db);
+        if ((box?.data.id || null) !== id) throw cancelled();
+        const key =
+          box?.key ||
+          (await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']));
+        const data = update(box?.data);
+        this.#guard(signal);
+        if (!(await saveSession(this.#db, key, data, box?.iv))) continue;
+        this.#guard(signal);
+        return data;
+      }
+      throw new ListenError('另一个窗口正在保存，请重新打开后再试。', 'conflict');
     });
   }
   async #failure(error, signal, id) {
@@ -490,20 +596,45 @@ export class ListenStore {
     this.#scheduled = setTimeout(() => this.sync().catch(() => {}), 350);
   }
 
-  async #refresh(signal, previous, newToken) {
+  #refresh(signal, previous, newToken) {
+    const run = () => this.#syncDevice(signal, previous?.id, newToken);
+    return navigator.locks ? navigator.locks.request(DEVICE + '-sync', run) : run();
+  }
+
+  async #syncDevice(signal, deviceId, newToken) {
+    // Another tab may already have acknowledged or superseded our in-memory queue.
+    const previous = (await loadSession(this.#db))?.data;
+    this.#guard(signal);
+    if (previous?.id !== deviceId) throw cancelled();
+    if (!newToken && !previous?.token) throw new ListenError(expired, 'expired');
     const credentials = {
       token: newToken || previous.token,
       expires: newToken ? Number.MAX_SAFE_INTEGER : previous.expires
     };
     const sent = previous?.pending || [];
-    const { catalog, state, forks } = await exchange(credentials, sent, signal);
+    const beforePut = (collections) =>
+      this.#persist(signal, deviceId, (current) => {
+        for (const op of current.pending) {
+          if (op.group !== 'collections') continue;
+          const outgoing = sent.find((item) => item.group === op.group && item.id === op.id);
+          if (outgoing) op.attempt = { sent: outgoing.value, result: collections[op.id] };
+        }
+        return current;
+      });
+    const { catalog, state, forks } = await exchange(
+      credentials,
+      sent,
+      signal,
+      previous?.base.collections,
+      beforePut
+    );
     const data = await this.#persist(signal, previous?.id || null, (current) => ({
       id: newToken ? crypto.randomUUID() : current.id,
       ...credentials,
       until: Math.min(Date.now() + LEASE, credentials.expires),
       catalog,
       base: state,
-      pending: remaining(current?.pending || [], sent, forks)
+      pending: remaining(current?.pending || [], sent, forks, state)
     }));
     this.#activate(data);
     if (data.pending.length) this.#schedule();
@@ -584,23 +715,70 @@ export class ListenStore {
     return this.#syncing;
   }
 
-  async #edit(group, id, value) {
+  async #edit(changes) {
     const session = this.#authorized();
     const signal = this.#controller.signal;
-    const before = this.#view[group][id];
+    let stale;
     try {
       const next = await this.#persist(signal, session.id, (data) => {
-        const pending = data.pending;
-        const index = pending.findIndex((op) => op.group === group && op.id === id);
-        const op = index >= 0 ? pending[index] : { group, id, before, forkId: crypto.randomUUID() };
-        pending[index >= 0 ? index : pending.length] = { ...op, value, change: crypto.randomUUID() };
-        return data;
+        const pending = [...data.pending];
+        const clips = changes[0].group === 'collections' && new Set(data.catalog.clips.map((c) => c.id));
+        for (const { group, id, before, value } of changes) {
+          const index = pending.findIndex((op) => op.group === group && op.id === id);
+          const op = pending[index];
+          if (group === 'collections') {
+            // Check the latest encrypted snapshot under the write lock, not the tab's rendered copy.
+            const current = op?.value ?? data.base.collections?.[id];
+            if (current?.deleted || !equalCollection(before, current)) {
+              stale = data;
+              throw new ListenError(
+                current?.deleted ? '选集已删除，请重新打开选集。' : '选集已有更新，请重新打开选集后再试。',
+                'conflict'
+              );
+            }
+            if (equalCollection(value, current)) continue;
+            const original = new Set(current?.clipIds);
+            requireValue(
+              value.clipIds.every((key) => clips.has(key) || original.has(key)),
+              '曲目不在当前曲库中，请同步后重新打开选集。'
+            );
+          }
+          const base = op || { group, id, before, forkId: crypto.randomUUID() };
+          pending[index >= 0 ? index : pending.length] = { ...base, value, change: crypto.randomUUID() };
+        }
+        if (clips) checkedState(merge(data.base, pending, false).next);
+        return { ...data, pending };
       });
       this.#activate(next);
-      this.#schedule();
+      if (next.pending.length) this.#schedule();
     } catch (error) {
+      if (stale && !signal.aborted) {
+        this.#activate(stale);
+        throw error;
+      }
       throw await this.#failure(error, signal, session.id);
     }
+  }
+
+  async changeCollections(changes) {
+    this.#authorized();
+    requireValue(Array.isArray(changes) && changes.length, '请选择要修改的选集。');
+    const unique = new Map();
+    for (const change of changes) {
+      requireValue(record(change) && Object.keys(change).length === 3, '选集更改无效。');
+      const { id } = change;
+      const before = change.before === null ? null : checkedCollection(id, change.before);
+      const value = checkedCollection(id, change.value, true);
+      requireValue(before || !value.deleted, '请先创建选集再删除。');
+      const duplicate = unique.get(id);
+      if (duplicate) {
+        requireValue(
+          equalCollection(before, duplicate.before) && equalCollection(value, duplicate.value),
+          '同一选集有不同修改，请重新打开选集后再试。'
+        );
+      } else unique.set(id, { group: 'collections', id, before, value });
+    }
+    await this.#edit([...unique.values()]);
   }
 
   async favorite(clipId, value) {
@@ -608,23 +786,25 @@ export class ListenStore {
       typeof value === 'boolean' && this.#authorized().catalog.clips.some((c) => c.id === clipId),
       '曲目或收藏状态无效。'
     );
-    await this.#edit('favorites', clipId, value);
+    await this.#edit([{ group: 'favorites', id: clipId, before: this.#view.favorites[clipId], value }]);
   }
 
-  async mark({ id = crypto.randomUUID(), clipId, startMs, title, notes, deleted = false }) {
+  async mark({ id = crypto.randomUUID(), clipId, startMs, endMs, title, notes, deleted = false }) {
     const clip = this.#authorized().catalog.clips.find((c) => c.id === clipId);
     const previous = this.#view.markers[id];
+    if (endMs === undefined) endMs = previous?.endMs;
     const row = checkedMarker({
       id,
       clipId,
       startMs,
+      ...(endMs === undefined ? {} : { endMs }),
       title: title ?? previous?.title ?? '时间标记',
       notes: notes ?? previous?.notes ?? '',
       deleted
     });
-    requireValue(clip && startMs <= Math.round(clip.duration * 1000), '请检查标记时间、名称和笔记长度。');
+    requireValue(clip && (endMs ?? startMs) <= Math.round(clip.duration * 1000), '请检查标记时间、名称和笔记长度。');
     requireValue(!previous || previous.clipId === clipId, '时间标记不属于此曲目。');
-    await this.#edit('markers', id, row);
+    await this.#edit([{ group: 'markers', id, before: previous, value: row }]);
     return row;
   }
 

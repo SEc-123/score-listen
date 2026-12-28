@@ -1,0 +1,219 @@
+/* Shared by the listening app and the local inspiration library. */
+dialog.qc {
+  box-sizing: border-box;
+  width: min(530px, 94vw);
+  max-height: min(84dvh, 760px);
+  padding: 18px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+dialog.qc[open],
+.qc-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+.qc-head,
+.qc-actions,
+.qc-row,
+.qc-form,
+.qc-choice {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.qc-title {
+  margin: 0;
+  flex: 1;
+  font: inherit;
+  font-size: 18px;
+  font-weight: 640;
+  overflow-wrap: anywhere;
+}
+.qc-form {
+  margin: 0;
+  padding: 0;
+}
+.qc-actions {
+  flex-wrap: wrap;
+}
+.qc .qc-input {
+  box-sizing: border-box;
+  margin: 0;
+  font-size: 16px;
+  background: var(--well);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  padding: 9px 10px;
+  border-radius: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.qc-form .qc-input {
+  flex: 1;
+}
+.qc button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--edge);
+  min-height: 37px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--raised);
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+.qc button:hover:enabled {
+  background: var(--hover);
+}
+.qc button.qc-main {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-ink);
+  font-weight: 630;
+}
+.qc button.qc-main:hover:enabled {
+  background: var(--accent-hover);
+}
+.qc button:is(.qc-delete, .qc-symbol, .qc-link) {
+  background: transparent;
+  border: 0;
+  padding-inline: 5px;
+  min-width: 35px;
+}
+.qc button.qc-symbol {
+  font-size: 20px;
+  color: var(--dim);
+}
+.qc button.qc-delete {
+  color: var(--danger);
+}
+.qc button.qc-link {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.qc-count {
+  font-size: 13px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.qc-list {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--edge) transparent;
+}
+.qc-list:empty,
+.qc-notice:empty {
+  display: none;
+}
+.qc-row,
+.qc-choice {
+  border-bottom: 1px solid var(--line);
+  padding-block: 5px;
+}
+.qc-row:last-child,
+.qc-choice:last-child {
+  border-bottom: 0;
+}
+.qc-choice {
+  min-height: 42px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  margin: 0;
+  font-size: 15px;
+  color: var(--text);
+}
+.qc .qc-choice input {
+  margin: 2px;
+  width: 19px;
+  height: 19px;
+  flex: none;
+  accent-color: var(--accent);
+}
+.qc .qc-summary,
+.qc .qc-empty {
+  margin: 0;
+  font-size: 14px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.qc .qc-empty {
+  text-align: center;
+  padding: 28px 0;
+}
+.qc-notice {
+  color: var(--warning);
+  overflow-wrap: anywhere;
+}
+.qc-notice button {
+  margin-inline-start: 10px;
+}
+@media (max-width: 550px) {
+  dialog.qc {
+    padding: 16px 14px calc(18px + env(safe-area-inset-bottom));
+    width: 100%;
+    max-width: 100%;
+    margin: auto 0 0;
+    border-radius: 14px 14px 0 0;
+  }
+  .qc button {
+    padding-inline: 8px;
+    min-height: 44px;
+  }
+  .qc-actions {
+    gap: 4px;
+  }
+  .qc-actions button {
+    flex: auto;
+    font-size: 13px;
+  }
+  .qc-row {
+    gap: 2px;
+  }
+  .qc-row button.qc-symbol {
+    min-width: 42px;
+  }
+}
+.qc button.qc-open {
+  display: flex;
+  width: 100%;
+  gap: 12px;
+  padding-block: 12px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+}
+.qc-open span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.qc-open span:last-child {
+  color: var(--dim);
+  font-size: 19px;
+}
+.qc button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+@media (pointer: coarse) {
+  .qc button, .qc .qc-choice { min-height:44px; }
+  .qc button:is(.qc-delete,.qc-symbol,.qc-link) { min-width:44px; }
+  .qc .qc-choice { -webkit-tap-highlight-color:transparent; }
+  .qc :is(.qc-choice,button:enabled:not(.qc-main)):active { background-color:var(--hover); }
+  .qc button.qc-main:active { filter:brightness(0.92); }
+}
+.qc .qc-notice[role=status] { color:var(--dim); }

@@ -321,7 +321,7 @@ export class MobilePlayer {
     if (!this.clip || !this.duration) return;
     const start = limit(a, this.duration);
     const end = b == null ? null : limit(b, this.duration);
-    const valid = end != null && end - start >= 0.08;
+    const valid = end != null && Math.round(end * 1000) - Math.round(start * 1000) >= 80;
     this.range = { start, end: valid ? end : null, looping: Boolean(valid && looping) };
     if (this.range.looping) this.seek(start);
     else clearTimeout(this.boundary);
